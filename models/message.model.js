@@ -39,6 +39,15 @@ const MessageSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    flaggedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    flaggedAt: { type: Date },
+    flagReason: { type: String },
+    // Soft delete (admin moderation)
+    isDeleted: { type: Boolean, default: false },
+    deletedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    deletedAt: { type: Date },
+    // Users tagged (@mentioned) in the message
+    mentions: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
     file: {
       imageurl: String,
       publicId: String
@@ -64,6 +73,7 @@ MessageSchema.virtual("likeCount").get(function () {
 });
 
 MessageSchema.index({ createdAt: 1 });
+MessageSchema.index({ isFlagged: 1, flaggedAt: -1 });
 
 
 const MessageModel = mongoose.model("Message", MessageSchema);

@@ -8,6 +8,7 @@ const BaseService = require("./base");
 const { sendPushNotification } = require("./firebase.service");
 const UserModel = require("../models/user.model");
 const CoachRecommendModel = require("../models/coach-recommend");
+const { notifyUser } = require("../util/notify");
 
 class WorkoutplanService extends BaseService {
   static formatDate(date) {
@@ -16,6 +17,7 @@ class WorkoutplanService extends BaseService {
   async createWorkoutplan(req) {
     try {
       const post = req.body;
+      const isCoach = req.user?.userType === "coach";
 
       const validateRule = {
         title: "string|required",
@@ -47,6 +49,17 @@ class WorkoutplanService extends BaseService {
         "image.imageUrl": "string|required",
         "image.publicId": "string|required",
       };
+
+      // Coaches (#2) build plans from the app: media per exercise and the
+      // "recommended" flag are optional for them.
+      if (isCoach) {
+        delete validateRule.recommended;
+        delete validateRule["planRounds.*.rounds.*.image"];
+        delete validateRule["planRounds.*.rounds.*.animation"];
+        validateRule["planRounds.*.rounds.*.commonMistakesToAvoid"] = "array";
+        validateRule["planRounds.*.rounds.*.breathingTips"] = "array";
+        validateRule["planRounds.*.rounds.*.focusArea"] = "array";
+      }
 
       const validateMessage = {
         required: ":attribute is required",
@@ -121,20 +134,34 @@ class WorkoutplanService extends BaseService {
       // }
       // return console.log('newChallenge')
 
-      // Create a new challenge
+      const { assignTo, ...planData } = post;
+      // Ownership fields can never come from the client
+      delete planData.createdBy;
+      delete planData.creatorType;
+      delete planData.assignedTo;
+
       const workoutplan = new WorkoutPlanModel({
-        ...post,
+        ...planData,
         durationInDays: post.planRounds.length,
+        createdBy: req.user?.id,
+        creatorType: isCoach ? "coach" : "admin",
+        visibility: isCoach ? "private" : planData.visibility || "public",
+        recommended: isCoach ? "NO" : planData.recommended,
       });
-      // Save the workoutplan to the database
       const savedWorkoutplan = await workoutplan.save();
+
+      if (isCoach && Array.isArray(assignTo) && assignTo.length) {
+        await WorkoutplanService.assignPlanToClients(req.user.id, savedWorkoutplan, assignTo);
+      }
 
       return BaseService.sendSuccessResponse({
         message: "Workout plan created successfully",
+        data: savedWorkoutplan,
       });
     } catch (error) {
       console.log(error, "the error");
-      BaseService.sendFailedResponse(this.server_error_message);
+      // previously this branch returned nothing, so the request hung
+      return BaseService.sendFailedResponse({ error: error.message || this.server_error_message });
     }
   }
   async getWorkoutplans(req) {
@@ -144,8 +171,8 @@ class WorkoutplanService extends BaseService {
       const limit = parseInt(req.query.limit, 10) || 10; // Default to limit 10 if not provided
       const skip = (page - 1) * limit; // Calculate skip based on current page and limit
 
-      // Create a filter for title if it's provided in the query params
-      const filter = {};
+      // Coach-created private plans never appear in public listings
+      const filter = { visibility: { $ne: "private" } };
       if (title) {
         filter["title"] = new RegExp(title, "i"); // "i" makes it case-insensitive
       }
@@ -224,6 +251,15 @@ class WorkoutplanService extends BaseService {
           error: "Workout plan not found",
         });
       }
+      if (workoutplan.visibility === "private" && req.user?.userType !== "admin") {
+        const uid = String(req.user?.id);
+        const canSee =
+          String(workoutplan.createdBy) === uid ||
+          (workoutplan.assignedTo || []).some((id) => String(id) === uid);
+        if (!canSee) {
+          return BaseService.sendFailedResponse({ error: "Workout plan not found" }, 404);
+        }
+      }
 
       // Count how many users joined this workout plan
       const userCount = await WorkoutPlanActionModel.countDocuments({
@@ -243,7 +279,7 @@ class WorkoutplanService extends BaseService {
   async updateWorkoutplan(req) {
     try {
       const workoutplanId = req.params.id;
-      const post = req.body;
+      const post = { ...req.body };
 
       const workoutplan = await WorkoutPlanModel.findById(workoutplanId);
       if (!workoutplan) {
@@ -252,47 +288,65 @@ class WorkoutplanService extends BaseService {
         });
       }
 
-      const workoutplanExists = await WorkoutPlanModel.findOne({
-        title: req.body.title,
-        _id: { $ne: workoutplanId }, // Exclude the current workoutid
-      });
-      if (workoutplanExists) {
-        return BaseService.sendFailedResponse({
-          error: "Workout plan with this title already exists",
+      const isCoach = req.user?.userType === "coach";
+      if (isCoach && String(workoutplan.createdBy) !== String(req.user.id)) {
+        return BaseService.sendFailedResponse(
+          { error: "You can only edit workout plans you created" },
+          403
+        );
+      }
+
+      // Never let clients rewrite ownership
+      delete post.createdBy;
+      delete post.creatorType;
+      delete post.assignedTo;
+      delete post.ratings;
+      delete post.averageRating;
+      delete post.totalRatings;
+      if (isCoach) {
+        delete post.visibility;
+        delete post.recommended;
+      }
+      const { assignTo } = post;
+      delete post.assignTo;
+
+      if (post.title) {
+        const workoutplanExists = await WorkoutPlanModel.findOne({
+          title: post.title,
+          _id: { $ne: workoutplanId },
         });
+        if (workoutplanExists) {
+          return BaseService.sendFailedResponse({
+            error: "Workout plan with this title already exists",
+          });
+        }
+      }
+      if (Array.isArray(post.planRounds)) {
+        post.durationInDays = post.planRounds.length;
       }
 
       const workoutplanUpdate = await WorkoutPlanModel.findByIdAndUpdate(
         workoutplanId,
         post,
-        // {
-        //   $set: {
-        //     title: req.body.title || challenge.title,
-        //     goal: req.body.goal || challenge.goal,
-        //     duration: req.body.duration || challenge.duration,
-        //     durationUnit: req.body.durationUnit || challenge.durationUnit,
-        //     type: req.body.type || challenge.type,
-        //     difficulty: req.body.difficulty || challenge.difficulty,
-        //     tasks: req.body.tasks || challenge.tasks,
-        //     image: {
-        //       imageUrl: req.body.image.imageUrl || challenge.image.imageUrl,
-        //       publicId: req.body.image.publicId || challenge.image.publicId,
-        //     },
-        //   },
-        // },
-        { new: true }
+        { new: true, runValidators: true }
       );
       if (!workoutplanUpdate) {
         return BaseService.sendFailedResponse({
           error: "Failed to update workout plan",
         });
       }
+
+      if (isCoach && Array.isArray(assignTo) && assignTo.length) {
+        await WorkoutplanService.assignPlanToClients(req.user.id, workoutplanUpdate, assignTo);
+      }
+
       return BaseService.sendSuccessResponse({
         message: "Workout plan updated successfully",
+        data: workoutplanUpdate,
       });
     } catch (error) {
       console.log(error, "the error");
-      return BaseService.sendFailedResponse(this.server_error_message);
+      return BaseService.sendFailedResponse({ error: this.server_error_message });
     }
   }
   async deleteWorkoutplan(req) {
@@ -302,20 +356,101 @@ class WorkoutplanService extends BaseService {
       const workoutplan = await WorkoutPlanModel.findById(workoutplanId);
       if (!workoutplan) {
         return BaseService.sendFailedResponse({
-          error: "Challenge not found",
+          error: "Workout plan not found",
         });
       }
+      if (
+        req.user?.userType === "coach" &&
+        String(workoutplan.createdBy) !== String(req.user.id)
+      ) {
+        return BaseService.sendFailedResponse(
+          { error: "You can only delete workout plans you created" },
+          403
+        );
+      }
 
-      const deleteWorkoutplan = await WorkoutPlanModel.findByIdAndDelete(
-        workoutplanId
-      );
+      await WorkoutPlanModel.findByIdAndDelete(workoutplanId);
+      await CoachRecommendModel.deleteMany({ workoutplanId });
       return BaseService.sendSuccessResponse({
         message: "Workout plan deleted successfully",
       });
     } catch (error) {
       console.log(error, "the error");
-      return BaseService.sendFailedResponse(this.server_error_message);
+      return BaseService.sendFailedResponse({ error: this.server_error_message });
     }
+  }
+
+  /** Coach: plans I created (#2). */
+  async coachWorkoutplans(req) {
+    try {
+      const coachId = req.user.id;
+      const plans = await WorkoutPlanModel.find({ createdBy: coachId, creatorType: "coach" })
+        .sort({ updatedAt: -1 })
+        .populate("category")
+        .populate("assignedTo", "firstName lastName email image")
+        .lean();
+      return BaseService.sendSuccessResponse({ message: plans });
+    } catch (error) {
+      return BaseService.sendFailedResponse({ error: this.server_error_message });
+    }
+  }
+
+  /** Coach assigns one of their plans (or a public plan) to clients. */
+  async assignWorkoutplan(req) {
+    try {
+      const { workoutplanId, userIds } = req.body || {};
+      if (!mongoose.isValidObjectId(workoutplanId) || !Array.isArray(userIds) || !userIds.length) {
+        return BaseService.sendFailedResponse({ error: "workoutplanId and userIds[] are required" });
+      }
+      const plan = await WorkoutPlanModel.findById(workoutplanId);
+      if (!plan) return BaseService.sendFailedResponse({ error: "Workout plan not found" }, 404);
+      if (plan.visibility === "private" && String(plan.createdBy) !== String(req.user.id)) {
+        return BaseService.sendFailedResponse({ error: "You can only assign your own private plans" }, 403);
+      }
+      const assigned = await WorkoutplanService.assignPlanToClients(req.user.id, plan, userIds);
+      return BaseService.sendSuccessResponse({ message: `Plan shared with ${assigned} client(s)` });
+    } catch (error) {
+      console.error("assignWorkoutplan error:", error);
+      return BaseService.sendFailedResponse({ error: this.server_error_message });
+    }
+  }
+
+  /** Adds the plan to clients' "recommended by coach" list and notifies them. */
+  static async assignPlanToClients(coachId, plan, userIds) {
+    const CoachService = require("./coach.service");
+    const clients = await CoachService.clientsOf(coachId);
+    const allowed = new Set(clients.map((c) => String(c._id)));
+    const targets = userIds.map(String).filter((id) => allowed.has(id));
+    if (!targets.length) return 0;
+
+    await WorkoutPlanModel.updateOne(
+      { _id: plan._id },
+      { $addToSet: { assignedTo: { $each: targets } } }
+    );
+    const coach = await UserModel.findById(coachId).select("firstName lastName");
+    for (const userId of targets) {
+      const exists = await CoachRecommendModel.findOne({
+        coachId,
+        userId,
+        type: "workoutplan",
+        workoutplanId: plan._id,
+      });
+      if (!exists) {
+        await CoachRecommendModel.create({
+          coachId,
+          userId,
+          type: "workoutplan",
+          workoutplanId: plan._id,
+        });
+      }
+      notifyUser(userId, {
+        title: "New workout plan from your coach",
+        body: `${coach?.firstName || "Your coach"} shared "${plan.title}" with you.`,
+        type: "coach",
+        data: { workoutplanId: String(plan._id) },
+      });
+    }
+    return targets.length;
   }
   async joinWorkoutplan(req) {
     const userId = req.user.id;
@@ -780,6 +915,7 @@ class WorkoutplanService extends BaseService {
     try {
       const recommendedWorkoutplans = await WorkoutPlanModel.find({
         recommended: "YES",
+        visibility: { $ne: "private" },
         // status: "active",
       })
         .populate("category")
@@ -943,6 +1079,7 @@ class WorkoutplanService extends BaseService {
         {
           $unwind: "$workoutPlan",
         },
+        { $match: { "workoutPlan.visibility": { $ne: "private" } } },
         {
           $lookup: {
             from: "dietcategories", // your actual collection name
@@ -1077,10 +1214,12 @@ class WorkoutplanService extends BaseService {
 
       const totalCount = await WorkoutPlanModel.countDocuments({
         title: { $regex: title, $options: "i" },
+        visibility: { $ne: "private" },
       });
 
       const workoutplans = await WorkoutPlanModel.find({
         title: { $regex: title, $options: "i" },
+        visibility: { $ne: "private" },
       })
         .populate("category")
         .sort({ createdAt: -1 })
@@ -1128,13 +1267,13 @@ class WorkoutplanService extends BaseService {
       }
 
       const [workoutplans, totalCount] = await Promise.all([
-        WorkoutPlanModel.find({ category: id })
+        WorkoutPlanModel.find({ category: id, visibility: { $ne: "private" } })
           .populate("category")
           .sort({ createdAt: -1 })
           .skip(skip)
           .limit(limit)
           .lean(),
-        WorkoutPlanModel.countDocuments({ category: id }),
+        WorkoutPlanModel.countDocuments({ category: id, visibility: { $ne: "private" } }),
       ]);
 
       const enrichedWorkoutplans = await Promise.all(

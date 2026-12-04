@@ -1,5 +1,5 @@
 const ChatController = require('../controllers/chat.controller')
-const { ROUTE_CREATE_PRIVATE_CHAT, ROUTE_GET_CHATS, ROUTE_GET_CHAT_MESSAGES, ROUTE_GENERAL_CHAT, ROUTE_SEARCH_MESSAGE, ROUTE_SEND_MESSAGE, ROUTE_LIKE_UNLIKE_MESSAGE, ROUTE_GET_UNREAD_MESSAGES, ROUTE_FLAG_MESSAGE } = require('../util/page-route')
+const { ROUTE_DELETE_MESSAGE, ROUTE_CREATE_PRIVATE_CHAT, ROUTE_GET_CHATS, ROUTE_GET_CHAT_MESSAGES, ROUTE_GENERAL_CHAT, ROUTE_SEARCH_MESSAGE, ROUTE_SEND_MESSAGE, ROUTE_LIKE_UNLIKE_MESSAGE, ROUTE_GET_UNREAD_MESSAGES, ROUTE_FLAG_MESSAGE } = require('../util/page-route')
 
 const router = require('express').Router()
 const auth = require('../middlewares/auth')
@@ -507,6 +507,20 @@ router.put(ROUTE_LIKE_UNLIKE_MESSAGE+"/:id", auth, (req, res)=>{
 router.put(ROUTE_FLAG_MESSAGE+"/:id", adminAuth, (req, res)=>{
     const chatController = new ChatController()
     return chatController.flagMessage(req, res)
+})
+
+/**
+ * @swagger
+ * /chat/delete-message/{id}:
+ *   delete:
+ *     summary: Delete a message (admins - any message, others - own messages). Emits "messageDeleted" to the room.
+ *     tags: [Chat]
+ *     security:
+ *       - bearerAuth: []
+ */
+router.delete(ROUTE_DELETE_MESSAGE+"/:id", auth, (req, res)=>{
+    const chatController = new ChatController()
+    return chatController.deleteMessage(req, res)
 })
 
 /**

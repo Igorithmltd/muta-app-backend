@@ -963,9 +963,24 @@ router.post(ROUTE_REVIEW_PRODUCT+"/:id", auth, (req, res)=>{
  *                   type: string
  *                   example: Product not found
  */
-router.get(ROUTE_GET_PRODUCT_REVIEWS+"/id", auth, (req, res)=>{
+router.get(ROUTE_GET_PRODUCT_REVIEWS+"/:id", auth, (req, res)=>{
     const productController = new ProductController()
     return productController.getAllProductReview(req, res)
 })
 
-module.exports = router
+
+const { ROUTE_VALIDATE_PRODUCT } = require("../util/page-route");
+/**
+ * @swagger
+ * /products/validate-product:
+ *   post:
+ *     summary: Validate one step of the Add-product wizard (step = details | variations | all). Returns { valid, errors }.
+ *     tags: [Product]
+ *     security: [{ bearerAuth: [] }]
+ */
+router.post(ROUTE_VALIDATE_PRODUCT, adminAuth, (req, res) => {
+  const productController = new ProductController();
+  return productController.validateProduct(req, res);
+});
+
+module.exports = router;

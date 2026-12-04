@@ -72,10 +72,34 @@ const OrderSchema = new mongoose.Schema(
     deliveryPrice: {
       type: Number,
       default: 0,
-    }
+    },
+    // Price breakdown so the checkout total is fully explained to the user
+    subtotal: { type: Number, default: 0 },
+    serviceCharge: { type: Number, default: 0 },
+    vat: { type: Number, default: 0 },
+    statusHistory: [
+      {
+        status: String,
+        changedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        note: String,
+        changedAt: { type: Date, default: Date.now },
+      },
+    ],
+    cancelledAt: { type: Date },
+    cancelReason: { type: String },
+    cancelledBy: { type: String, enum: ["user", "admin"] },
+    refundStatus: {
+      type: String,
+      enum: ["none", "pending", "refunded"],
+      default: "none",
+    },
   },
   { timestamps: true }
 );
+
+OrderSchema.index({ createdAt: -1 });
+OrderSchema.index({ userId: 1, createdAt: -1 });
+OrderSchema.index({ orderStatus: 1 });
 
 const OrderModel = mongoose.model("Order", OrderSchema);
 module.exports = OrderModel

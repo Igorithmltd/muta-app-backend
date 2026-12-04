@@ -1,238 +1,161 @@
-// const AdminController = require('../controllers/admin.controller')
-// const UserController = require('../controllers/user.controller')
-// const { ROUTE_GET_ALL_USERS, ROUTE_GET_SAVINGS, ROUTE_DASHBOARD_STAT } = require('../util/page-route')
-// const adminAuth = require('../middlewares/adminAuth')
+/**
+ * Admin API — mounted at /api/admin
+ *
+ * Roles:
+ *   super_admin  – everything.
+ *   admin        – everything EXCEPT managing admin accounts and modifying
+ *                  user accounts (users are read-only for them).
+ *
+ * Content endpoints that already lived elsewhere (diets, workout plans,
+ * products, nuggets, plans, challenges, coach verification approve/reject)
+ * keep their paths and are available to both roles via `adminAuth`.
+ */
+const router = require("express").Router();
+const adminAuth = require("../middlewares/adminAuth");
+const superAdminAuth = require("../middlewares/superAdminAuth");
+const C = require("../controllers/admin.controller");
 
-// const router = require('express').Router()
+/**
+ * @swagger
+ * tags:
+ *   - name: Admin
+ *     description: Admin platform (super_admin / admin)
+ */
 
-// /**
-//  * @swagger
-//  * /admin/get-all-users:
-//  *   get:
-//  *     summary: Get a list of all users
-//  *     tags:
-//  *       - Admin
-//  *     responses:
-//  *       200:
-//  *         description: A list of users
-//  *         content:
-//  *           application/json:
-//  *             schema:
-//  *               type: array
-//  *               items:
-//  *                 type: object
-//  *                 properties:
-//  *                   _id:
-//  *                     type: string
-//  *                     description: The unique identifier for the user
-//  *                     example: 64b1b8c3f3e4c6a913cf5971
-//  *                   fullname:
-//  *                     type: string
-//  *                     description: The full name of the user
-//  *                     example: Jane Doe
-//  *                   email:
-//  *                     type: string
-//  *                     format: email
-//  *                     description: The user's email address
-//  *                     example: jane@example.com
-//  *                   phone_number:
-//  *                     type: string
-//  *                     description: The user's phone number
-//  *                     example: 08123456789
-//  *                   userType:
-//  *                     type: string
-//  *                     description: The role of the user
-//  *                     example: user
-//  *                   createdAt:
-//  *                     type: string
-//  *                     format: date-time
-//  *                     description: When the user account was created
-//  *                     example: 2025-05-13T09:34:23.000Z
-//  *       500:
-//  *         description: Server error
-//  */
-// router.get(ROUTE_GET_ALL_USERS, [adminAuth], (req, res)=>{
-//     const adminController = new AdminController()
-//     return adminController.getAllUsers(req, res)
-// })
-// /**
-//  * @swagger
-//  * /admin/get-savings:
-//  *   get:
-//  *     summary: Get all savings categorized by type
-//  *     tags:
-//  *       - Admin
-//  *     responses:
-//  *       200:
-//  *         description: A list of personal and group savings
-//  *         content:
-//  *           application/json:
-//  *             schema:
-//  *               type: object
-//  *               properties:
-//  *                 personalSavings:
-//  *                   type: array
-//  *                   description: List of personal savings
-//  *                   items:
-//  *                     type: object
-//  *                     properties:
-//  *                       _id:
-//  *                         type: string
-//  *                         example: "665f8a0e66e8753a16789ef1"
-//  *                       title:
-//  *                         type: string
-//  *                         example: "Emergency Fund"
-//  *                       targetAmount:
-//  *                         type: number
-//  *                         example: 50000
-//  *                       frequentAmount:
-//  *                         type: number
-//  *                         example: 1000
-//  *                       savingProgress:
-//  *                         type: number
-//  *                         example: 60
-//  *                 groupSavings:
-//  *                   type: array
-//  *                   description: List of group savings
-//  *                   items:
-//  *                     type: object
-//  *                     properties:
-//  *                       _id:
-//  *                         type: string
-//  *                         example: "665f8a0e66e8753a16789ef2"
-//  *                       title:
-//  *                         type: string
-//  *                         example: "Trip to Dubai"
-//  *                       targetAmount:
-//  *                         type: number
-//  *                         example: 200000
-//  *                       frequentAmount:
-//  *                         type: number
-//  *                         example: "5000"
-//  *                       groupMembers:
-//  *                         type: array
-//  *                         items:
-//  *                           type: string
-//  *                           example: "userId123"
-//  *                       memberLimit:
-//  *                         type: number
-//  *                         example: 5
-//  *                       savingProgress:
-//  *                         type: number
-//  *                         example: 35
-//  *       401:
-//  *         description: Unauthorized access
-//  *       500:
-//  *         description: Server error
-//  */
-// router.get(ROUTE_GET_SAVINGS, [adminAuth], (req, res)=>{
-//     const adminController = new AdminController()
-//     return adminController.getSavings(req, res)
-// })
-// /**
-//  * @swagger
-//  * /admin/dashboard-stat:
-//  *   get:
-//  *     summary: Get admin dashboard summary statistics
-//  *     tags:
-//  *       - Admin
-//  *     responses:
-//  *       200:
-//  *         description: Summary of key metrics
-//  *         content:
-//  *           application/json:
-//  *             schema:
-//  *               type: object
-//  *               properties:
-//  *                 activeGroup:
-//  *                   type: number
-//  *                   example: 3
-//  *                   description: Number of active group savings
-//  *                 totalUsers:
-//  *                   type: number
-//  *                   example: 5
-//  *                   description: Total number of users
-//  *       500:
-//  *         description: Server error
-//  */
-// router.get(ROUTE_DASHBOARD_STAT, [adminAuth], (req, res)=>{
-//     const adminController = new AdminController()
-//     return adminController.dashboardStat(req, res)
-// })
+/**
+ * @swagger
+ * /admin/me:
+ *   get:
+ *     summary: Current admin with role and permission flags (use to show/hide admin UI)
+ *     tags: [Admin]
+ *     security: [{ bearerAuth: [] }]
+ */
+router.get("/me", adminAuth, C.getMe);
 
-// // /**
-// //  * @swagger
-// //  * /auth/login:
-// //  *   post:
-// //  *     summary: Login a user
-// //  *     tags: [Auth]
-// //  *     requestBody:
-// //  *       required: true
-// //  *       content:
-// //  *         application/json:
-// //  *           schema:
-// //  *             type: object
-// //  *             required:
-// //  *               - email
-// //  *               - password
-// //  *             properties:
-// //  *               email:
-// //  *                 type: string
-// //  *               password:
-// //  *                 type: string
-// //  *     responses:
-// //  *       200:
-// //  *         description: Login successful
-// //  *       401:
-// //  *         description: Invalid credentials
-// //  */
-// // router.post(ROUTE_LOGIN, (req, res)=>{
-// //     const userController = new UserController()
-// //     return userController.loginUser(req, res)
-// // })
-// // /**
-// //  * @swagger
-// //  * /admin/auth/forgot-password:
-// //  *   post:
-// //  *     summary: Send password reset email
-// //  *     tags:
-// //  *       - Admin
-// //  *     requestBody:
-// //  *       required: true
-// //  *       content:
-// //  *         application/json:
-// //  *           schema:
-// //  *             type: object
-// //  *             required:
-// //  *               - email
-// //  *             properties:
-// //  *               email:
-// //  *                 type: string
-// //  *                 format: email
-// //  *                 example: user@example.com
-// //  *     responses:
-// //  *       200:
-// //  *         description: Reset email sent
-// //  *         content:
-// //  *           application/json:
-// //  *             schema:
-// //  *               type: object
-// //  *               properties:
-// //  *                 message:
-// //  *                   type: string
-// //  *                   example: Reset email sent
-// //  *       400:
-// //  *         description: Missing or invalid email
-// //  *       500:
-// //  *         description: Server error
-// //  */
-// // router.post(ROUTE_FORGOT_PASSWORD, (req, res)=>{
-// //     const userController = new UserController()
-// //     return userController.forgotPassword(req, res)
-// // })
-// // router.post(ROUTE_REFRESH_TOKEN, (req, res)=>{
-// //     const userController = new UserController()
-// //     return userController.refreshToken(req, res)
-// // })
+/* ---------------- Admin management (super admin only) ---------------- */
+/**
+ * @swagger
+ * /admin/admins:
+ *   get:
+ *     summary: List admin accounts (super admin)
+ *     tags: [Admin]
+ *   post:
+ *     summary: Create an admin account (super admin)
+ *     tags: [Admin]
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [email, password, firstName, lastName, adminRole]
+ *             properties:
+ *               email: { type: string }
+ *               password: { type: string, minLength: 8 }
+ *               firstName: { type: string }
+ *               lastName: { type: string }
+ *               phoneNumber: { type: string }
+ *               adminRole: { type: string, enum: [super_admin, admin] }
+ * /admin/admins/{id}:
+ *   put:
+ *     summary: Update an admin (role, isAdminActive, names, password) (super admin)
+ *     tags: [Admin]
+ *   delete:
+ *     summary: Delete an admin (super admin)
+ *     tags: [Admin]
+ */
+router.get("/admins", superAdminAuth, C.listAdmins);
+router.post("/admins", superAdminAuth, C.createAdmin);
+router.put("/admins/:id", superAdminAuth, C.updateAdmin);
+router.delete("/admins/:id", superAdminAuth, C.deleteAdmin);
 
-// module.exports = router
+/* ---------------- Users: view = admin, modify = super admin ---------------- */
+/**
+ * @swagger
+ * /admin/users:
+ *   get:
+ *     summary: List users (query - userType, status, search, verifiedCoach, page, limit)
+ *     tags: [Admin]
+ * /admin/users/{id}:
+ *   get:
+ *     summary: User details incl. subscription and coach verification
+ *     tags: [Admin]
+ *   put:
+ *     summary: Edit user profile fields (super admin)
+ *     tags: [Admin]
+ *   delete:
+ *     summary: Permanently delete a user (super admin)
+ *     tags: [Admin]
+ * /admin/users/{id}/status:
+ *   put:
+ *     summary: Set user status active|inactive|suspended (super admin)
+ *     tags: [Admin]
+ */
+router.get("/users", adminAuth, C.listUsers);
+router.get("/users/:id", adminAuth, C.getUserDetails);
+router.put("/users/:id", superAdminAuth, C.updateUser);
+router.put("/users/:id/status", superAdminAuth, C.updateUserStatus);
+router.delete("/users/:id", superAdminAuth, C.deleteUser);
+
+/* ---------------- Dashboard ---------------- */
+/**
+ * @swagger
+ * /admin/dashboard-stats:
+ *   get:
+ *     summary: Live, accurate Quick Stats for the admin dashboard
+ *     tags: [Admin]
+ */
+router.get("/dashboard-stats", adminAuth, C.dashboardStats);
+
+/* ---------------- Coaches ---------------- */
+/**
+ * @swagger
+ * /admin/coaches:
+ *   get:
+ *     summary: Coach verification lists. status = pending (default) | approved | rejected | revoked | all. Response includes counts per status.
+ *     tags: [Admin]
+ * /admin/coaches/{userId}/approve:
+ *   put: { summary: Approve a coach, tags: [Admin] }
+ * /admin/coaches/{userId}/reject:
+ *   put: { summary: "Reject a coach (body: reason)", tags: [Admin] }
+ * /admin/coaches/{userId}/revoke:
+ *   put: { summary: "Revoke a verified coach's badge (body: reason)", tags: [Admin] }
+ */
+router.get("/coaches", adminAuth, C.listCoachApplications);
+router.put("/coaches/:userId/approve", adminAuth, C.approveCoach);
+router.put("/coaches/:userId/reject", adminAuth, C.rejectCoach);
+router.put("/coaches/:userId/revoke", adminAuth, C.revokeCoach);
+
+/* ---------------- Orders ---------------- */
+/**
+ * @swagger
+ * /admin/orders:
+ *   get:
+ *     summary: "Orders with filters: status, paymentStatus, from, to, fromTime, toTime (HH:mm), customer, search, sort, page, limit. Each order has orderDate / orderTime."
+ *     tags: [Admin]
+ * /admin/orders/{id}:
+ *   get: { summary: Order details, tags: [Admin] }
+ * /admin/orders/{id}/status:
+ *   put: { summary: "Update order status (body: status = processing|shipped|delivered|cancelled, note)", tags: [Admin] }
+ * /admin/order-reviews:
+ *   get: { summary: Order ratings and reviews with average, tags: [Admin] }
+ */
+router.get("/orders", adminAuth, C.listOrders);
+router.get("/orders/:id", adminAuth, C.getOrder);
+router.put("/orders/:id/status", adminAuth, C.updateOrderStatus);
+router.get("/order-reviews", adminAuth, C.orderReviews);
+
+/* ---------------- Forum moderation ---------------- */
+/**
+ * @swagger
+ * /admin/forum/flagged:
+ *   get: { summary: Flagged forum messages, tags: [Admin] }
+ * /admin/forum/messages/{id}/flag:
+ *   put: { summary: "Flag / unflag a message (body: flagged true|false, reason)", tags: [Admin] }
+ * /admin/forum/messages/{id}:
+ *   delete: { summary: Delete (soft) a forum message, tags: [Admin] }
+ */
+router.get("/forum/flagged", adminAuth, C.flaggedMessages);
+router.put("/forum/messages/:id/flag", adminAuth, C.flagMessage);
+router.delete("/forum/messages/:id", adminAuth, C.deleteMessage);
+
+module.exports = router;

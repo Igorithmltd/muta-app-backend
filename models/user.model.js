@@ -73,6 +73,23 @@ const UserSchema = new mongoose.Schema(
       enum: ["user", "admin", "coach"],
       default: "user",
     },
+    // Only meaningful when userType === "admin".
+    // super_admin: full access. admin: everything except managing admins and
+    // modifying user accounts (read-only on users).
+    // Legacy admin documents without this field are treated as super_admin
+    // (see middlewares/adminAuth.js) so nobody gets locked out on deploy.
+    adminRole: {
+      type: String,
+      enum: ["super_admin", "admin"],
+    },
+    isAdminActive: { type: Boolean, default: true },
+    createdByAdmin: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    // Admin two-factor (email OTP) — see ADMIN_2FA_ENABLED
+    twoFactorOtp: { type: String, select: false },
+    twoFactorOtpExpiresAt: { type: Date, select: false },
+    lastLoginAt: { type: Date },
+    // Updated (throttled) by activity endpoints; used for coach inactivity alerts
+    lastActiveAt: { type: Date },
     deviceToken: { type: String },
     image: {
       type: {},

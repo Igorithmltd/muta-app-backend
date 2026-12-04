@@ -17,7 +17,7 @@ const WorkoutPlanActionSchema = new mongoose.Schema(
             title: { type: String, required: true },
             duration: { type: Number },
             set: { type: Number },
-            animation: { type: String, required: true },
+            animation: { type: String }, // optional: coach-created plans may use youtubeLink only
             reps: { type: Number },
             youtubeLink: {type: String},
             image: { imageUrl: { type: String }, publicId: { type: String } },

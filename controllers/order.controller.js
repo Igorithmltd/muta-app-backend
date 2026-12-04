@@ -60,6 +60,20 @@ class OrderController extends BaseController {
         }
         return BaseController.sendSuccessResponse(res, updateOrderStatus.data)
     }
+    async rateOrder(req, res){
+        const result = await new OrderService().rateOrder(req)
+        if(!result.success){
+            return BaseController.sendFailedResponse(res, result.data)
+        }
+        return BaseController.sendSuccessResponse(res, result.data)
+    }
+    async getOrderReviews(req, res){
+        const result = await new OrderService().getOrderReviews(req)
+        if(!result.success){
+            return BaseController.sendFailedResponse(res, result.data)
+        }
+        return BaseController.sendSuccessResponse(res, result.data)
+    }
 }
 
 module.exports = OrderController;

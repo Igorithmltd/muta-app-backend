@@ -235,3 +235,37 @@ exports.ROUTE_GET_SLEEP_LOGS = '/get-sleep-logs'
 //water
 exports.ROUTE_LOG_WATER = '/log-water'
 exports.ROUTE_GET_WATER_LOGS = '/get-water-logs'
+// ---- Client observations update ----
+exports.ROUTE_RATE_ORDER = '/rate-order'
+
+// coach
+exports.ROUTE_UPDATE_SPECIALTIES = '/update-specialties'
+exports.ROUTE_GET_INACTIVE_CLIENTS = '/inactive-clients'
+
+// premium user <-> coaches
+exports.ROUTE_MY_COACHES = '/my-coaches'
+exports.ROUTE_ADD_COACH = '/add-coach'
+exports.ROUTE_REMOVE_COACH = '/remove-coach'
+
+// gifts
+exports.ROUTE_GIFT_OVERVIEW = '/gift-overview'
+
+// dashboard insights / steps
+exports.ROUTE_QUICK_STATS = '/quick-stats'
+exports.ROUTE_LOG_STEPS = '/log-steps'
+exports.ROUTE_GET_STEPS = '/get-steps'
+
+// workout plans (coach authoring)
+exports.ROUTE_COACH_WORKOUTPLANS = '/coach-workoutplans'
+exports.ROUTE_ASSIGN_WORKOUTPLAN = '/assign-workoutplan'
+
+// forum moderation
+exports.ROUTE_DELETE_MESSAGE = '/delete-message'
+exports.ROUTE_FLAGGED_MESSAGES = '/flagged-messages'
+
+// admin auth (2FA)
+exports.ROUTE_ADMIN_VERIFY_2FA = '/admin/verify-2fa'
+exports.ROUTE_ADMIN_RESEND_2FA = '/admin/resend-2fa'
+
+// products
+exports.ROUTE_VALIDATE_PRODUCT = '/validate-product'

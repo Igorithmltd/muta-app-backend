@@ -40,6 +40,8 @@ const otpSend = require("../util/otpSend");
 const paystackAxios = require("./paystack.client.service");
 const ChatRoomModel = require("../models/chatModel");
 const CouponBalanceModel = require("../models/couponBalance");
+const { deleteUserCascade } = require("../util/deleteUser");
+const { notifyUser } = require("../util/notify");
 
 class UserService extends BaseService {
   async createUser(req) {
@@ -828,32 +830,135 @@ class UserService extends BaseService {
       //   });
       // }
 
-      const accessToken = await userExists.generateAccessToken(
-        process.env.ACCESS_TOKEN_SECRET || ""
-      );
-      const refreshToken = await userExists.generateRefreshToken(
-        process.env.REFRESH_TOKEN_SECRET || ""
-      );
-      // res.cookie("growe_refresh_token", refreshToken, {
-      //   httpOnly: true,
-      //   secure: process.env.NODE_ENV === "production",
-      //   path: "/",
-      //   maxAge: 1000 * 60 * 60 * 24 * 7, // 7 days
-      //   sameSite: "strict",
-      // });
+      if (userExists.userType === "admin") {
+        if (userExists.isAdminActive === false) {
+          return BaseService.sendFailedResponse({
+            error: "This admin account has been deactivated",
+          }, 403);
+        }
+        // Optional two-factor for admins (#17)
+        if (String(process.env.ADMIN_2FA_ENABLED).toLowerCase() === "true") {
+          await UserService.sendAdmin2FACode(userExists);
+          const twoFactorToken = jwt.sign(
+            { id: userExists._id, purpose: "admin-2fa" },
+            process.env.ACCESS_TOKEN_SECRET,
+            { expiresIn: "10m" }
+          );
+          return BaseService.sendSuccessResponse({
+            message: "A verification code has been sent to your email",
+            twoFactorRequired: true,
+            twoFactorToken,
+          });
+        }
+        userExists.lastLoginAt = new Date();
+        await userExists.save();
+      }
 
-      // res.header("Authorization", `Bearer ${accessToken}`);
-      // res.header("refresh_token", `Bearer ${refreshToken}`);
-
-      return BaseService.sendSuccessResponse({
-        message: accessToken,
-        user: userExists,
-        refreshToken,
-      });
+      // Never send the password hash back
+      return UserService.issueLoginTokens(userExists);
     } catch (error) {
       console.log(error, "the error");
       return BaseService.sendFailedResponse({ error });
     }
+  }
+  /**
+   * Admin two-factor step 2 (#17). Body: { twoFactorToken, otp }.
+   * Enabled with ADMIN_2FA_ENABLED=true — /auth/login then returns
+   * { twoFactorRequired: true, twoFactorToken } for admins instead of tokens.
+   */
+  async verifyAdmin2FA(req) {
+    try {
+      const { twoFactorToken, otp } = req.body || {};
+      if (!twoFactorToken || !otp) {
+        return BaseService.sendFailedResponse({ error: "twoFactorToken and otp are required" });
+      }
+      let decoded;
+      try {
+        decoded = jwt.verify(twoFactorToken, process.env.ACCESS_TOKEN_SECRET);
+      } catch (e) {
+        return BaseService.sendFailedResponse({ error: "Your verification session has expired. Please log in again." }, 401);
+      }
+      if (decoded.purpose !== "admin-2fa") {
+        return BaseService.sendFailedResponse({ error: "Invalid verification token" }, 401);
+      }
+
+      const admin = await UserModel.findById(decoded.id).select("+twoFactorOtp +twoFactorOtpExpiresAt");
+      if (!admin || admin.userType !== "admin" || admin.isAdminActive === false) {
+        return BaseService.sendFailedResponse({ error: "Admin not found" }, 401);
+      }
+      if (!admin.twoFactorOtp || !admin.twoFactorOtpExpiresAt || admin.twoFactorOtpExpiresAt < new Date()) {
+        return BaseService.sendFailedResponse({ error: "The code has expired. Please request a new one." });
+      }
+      const bcrypt = require("bcrypt");
+      const ok = await bcrypt.compare(String(otp), admin.twoFactorOtp);
+      if (!ok) {
+        return BaseService.sendFailedResponse({ error: "Invalid verification code" });
+      }
+
+      admin.twoFactorOtp = undefined;
+      admin.twoFactorOtpExpiresAt = undefined;
+      admin.lastLoginAt = new Date();
+      await admin.save();
+
+      return UserService.issueLoginTokens(admin);
+    } catch (error) {
+      console.error("verifyAdmin2FA error:", error);
+      return BaseService.sendFailedResponse({ error: this.server_error_message });
+    }
+  }
+
+  async resendAdmin2FA(req) {
+    try {
+      const { twoFactorToken } = req.body || {};
+      let decoded;
+      try {
+        decoded = jwt.verify(twoFactorToken, process.env.ACCESS_TOKEN_SECRET);
+      } catch (e) {
+        return BaseService.sendFailedResponse({ error: "Your verification session has expired. Please log in again." }, 401);
+      }
+      if (decoded.purpose !== "admin-2fa") {
+        return BaseService.sendFailedResponse({ error: "Invalid verification token" }, 401);
+      }
+      const admin = await UserModel.findById(decoded.id);
+      if (!admin || admin.userType !== "admin") {
+        return BaseService.sendFailedResponse({ error: "Admin not found" }, 401);
+      }
+      await UserService.sendAdmin2FACode(admin);
+      return BaseService.sendSuccessResponse({ message: "A new code has been sent to your email" });
+    } catch (error) {
+      return BaseService.sendFailedResponse({ error: this.server_error_message });
+    }
+  }
+
+  static async sendAdmin2FACode(admin) {
+    const bcrypt = require("bcrypt");
+    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    admin.twoFactorOtp = await bcrypt.hash(code, 10);
+    admin.twoFactorOtpExpiresAt = new Date(Date.now() + 10 * 60 * 1000);
+    await admin.save();
+    await sendEmail({
+      to: admin.email,
+      subject: "Your MutaFit admin login code",
+      html: `<p>Your MutaFit admin verification code is <b style="font-size:20px">${code}</b>.</p><p>It expires in 10 minutes. If you did not try to log in, change your password immediately.</p>`,
+    });
+  }
+
+  static async issueLoginTokens(user) {
+    const accessToken = await user.generateAccessToken(process.env.ACCESS_TOKEN_SECRET || "");
+    const refreshToken = await user.generateRefreshToken(process.env.REFRESH_TOKEN_SECRET || "");
+    const safeUser = user.toObject();
+    delete safeUser.password;
+    delete safeUser.otp;
+    delete safeUser.twoFactorOtp;
+    delete safeUser.twoFactorOtpExpiresAt;
+    if (safeUser.userType === "admin") {
+      safeUser.adminRole = safeUser.adminRole || "super_admin";
+    }
+    return BaseService.sendSuccessResponse({
+      message: accessToken,
+      user: safeUser,
+      refreshToken,
+    });
   }
   async getUser(req) {
     try {
@@ -1624,12 +1729,39 @@ class UserService extends BaseService {
   }
   async updateUserProfile(req) {
     try {
-      const post = req.body;
+      const post = req.body || {};
       const userId = req.user.id;
 
-      const updatedUser = await UserModel.findByIdAndUpdate(userId, post, {
+      // Whitelist: previously the whole body was written to the user, which
+      // let any client change userType, isVerifiedCoach, adminRole, etc.
+      const allowed = [
+        "firstName",
+        "lastName",
+        "gender",
+        "age",
+        "focusArea",
+        "fitnessLevel",
+        "location",
+        "yearsOfExperience",
+        "reminders",
+      ];
+      const update = {};
+      for (const key of allowed) {
+        if (post[key] !== undefined) update[key] = post[key];
+      }
+
+      // Coaches can edit their specialties at any time (#1)
+      if (post.specialty !== undefined && req.user.userType === "coach") {
+        const list = (Array.isArray(post.specialty) ? post.specialty : [post.specialty])
+          .map((s) => String(s).trim())
+          .filter(Boolean);
+        update.specialty = [...new Set(list)];
+      }
+
+      const updatedUser = await UserModel.findByIdAndUpdate(userId, update, {
         new: true,
-      });
+        runValidators: true,
+      }).select("-password -otp -emailToken -twoFactorOtp");
 
       return BaseService.sendSuccessResponse({
         message: "User profile updated successfully",
@@ -1914,31 +2046,11 @@ class UserService extends BaseService {
     return BaseService.sendSuccessResponse({ message: weightLossDiff });
   }
   async adminDashboardStat() {
-    try {
-      const response = {};
-      const totalUsers = await UserModel.find({
-        userType: "user",
-      }).countDocuments();
-      const totalDietPlans = await DietModel.countDocuments();
-      const totalWorkoutPlans = await WorkoutPlanModel.countDocuments();
-      const totalVerifiedCoaches = await UserModel.find({
-        userType: "coach",
-        // isVerifiedCoach: true,
-      }).countDocuments();
-      // const totalPendingOrders = await OrderModel.find({status: 'pending'}).countDocuments();
-      response["totalUsers"] = totalUsers;
-      response["totalDietPlans"] = totalDietPlans;
-      response["totalWorkoutPlans"] = totalWorkoutPlans;
-      response["totalVerifiedCoaches"] = totalVerifiedCoaches;
-
-      return BaseService.sendSuccessResponse({
-        message: response,
-      });
-    } catch (error) {
-      return BaseService.sendFailedResponse({
-        error: this.server_error_message,
-      });
-    }
+    // Kept for the old /users/dashboard-stat route; now computed accurately
+    // (verified coaches = approved application AND isVerifiedCoach) — #28
+    const AdminService = require("./admin.service");
+    const result = await new AdminService().dashboardStats();
+    return result;
   }
   async applyCoachVerificationBadge(req) {
     try {
@@ -2177,22 +2289,34 @@ class UserService extends BaseService {
     }
   }
   async getCoachApplications(req) {
+    // status: pending | approved | rejected | revoked | (empty = all)
+    // Approved coaches are no longer mixed with pending requests (#24):
+    // the admin UI should call this with ?status=pending for the
+    // Verification Requests page and ?status=approved for Approved Coaches.
     try {
       const { status } = req.query;
-      // if (!status) {
-      //   return BaseService.sendFailedResponse({
-      //     error: "Status query parameter is required",
-      //   });
-      // }
-      const filter = status ? { status } : {};
+      const filter = status && status !== "all" ? { status } : {};
 
-      const coaches = await VerificationApplicationModel.find(filter)
-        .sort({
-          submittedAt: -1,
-        })
-        .populate("userId");
+      const [coaches, counts] = await Promise.all([
+        VerificationApplicationModel.find(filter)
+          .sort({ submittedAt: -1 })
+          .populate("userId", "-password -otp -otpExpiresAt -emailToken"),
+        VerificationApplicationModel.aggregate([
+          { $group: { _id: "$status", count: { $sum: 1 } } },
+        ]),
+      ]);
 
-      return BaseService.sendSuccessResponse({ data: coaches });
+      const countMap = counts.reduce((acc, c) => ({ ...acc, [c._id]: c.count }), {});
+
+      return BaseService.sendSuccessResponse({
+        data: coaches.filter((c) => c.userId),
+        counts: {
+          pending: countMap.pending || 0,
+          approved: countMap.approved || 0,
+          rejected: countMap.rejected || 0,
+          revoked: countMap.revoked || 0,
+        },
+      });
     } catch (error) {
       console.error(error);
       return BaseService.sendFailedResponse({
@@ -2201,83 +2325,12 @@ class UserService extends BaseService {
     }
   }
   async approveCoach(req, res) {
-    try {
-      const adminId = req.user.id; // Assuming this is an admin
-      const { userId } = req.params;
-
-      const user = await UserModel.findById(userId);
-      if (!user) {
-        return BaseService.sendFailedResponse({
-          error: "User not found",
-        });
-      }
-
-      const coachApplicationExists = await VerificationApplicationModel.findOne(
-        { userId }
-      );
-
-      if (!coachApplicationExists) {
-        return BaseService.sendFailedResponse({
-          error: "Coach application does not exist",
-        });
-      }
-
-      coachApplicationExists.status = "approved";
-      coachApplicationExists.reviewedAt = new Date();
-      // user.coachVerification.reviewedBy = adminId;
-      await coachApplicationExists.save();
-      user.isVerifiedCoach = true;
-      await user.save();
-
-      return BaseService.sendSuccessResponse({
-        message: "Coach application approved successfully",
-      });
-    } catch (error) {
-      console.error(error);
-      return BaseService.sendFailedResponse({
-        error: "Failed to approve application",
-      });
-    }
+    const AdminService = require("./admin.service");
+    return new AdminService().setCoachVerification(req, "approve");
   }
   async rejectCoach(req, res) {
-    try {
-      const adminId = req.user.id;
-      const { userId } = req.params;
-
-      const user = await UserModel.findById(userId);
-      if (!user) {
-        return BaseService.sendFailedResponse({
-          error: "User not found",
-        });
-      }
-
-      const coachApplicationExists = await VerificationApplicationModel.findOne(
-        { userId }
-      );
-
-      if (!coachApplicationExists) {
-        return BaseService.sendFailedResponse({
-          error: "Coach application does not exist",
-        });
-      }
-
-      coachApplicationExists.status = "rejected";
-      coachApplicationExists.reviewedAt = new Date();
-      // user.coachVerification.reviewedBy = adminId;
-
-      user.isVerifiedCoach = false;
-      await user.save();
-      await coachApplicationExists.save();
-
-      return BaseService.sendSuccessResponse({
-        message: "Coach application rejected successfully",
-      });
-    } catch (error) {
-      console.error(error);
-      return BaseService.sendFailedResponse({
-        error: "Failed to reject application",
-      });
-    }
+    const AdminService = require("./admin.service");
+    return new AdminService().setCoachVerification(req, "reject");
   }
   // async changePassword(req) {
   //   try {
@@ -2339,7 +2392,7 @@ class UserService extends BaseService {
       })
         .populate({
           path: "userId",
-          match: { userType: "coach" },
+          match: { userType: "coach", isVerifiedCoach: { $ne: false } },
           select: "-password -otp -otpExpiresAt",
         })
         .sort({ reviewedAt: -1, submittedAt: -1, createdAt: -1 })
@@ -2656,12 +2709,12 @@ class UserService extends BaseService {
   async getCurrentSubscription(req) {
     try {
       const userId = req.user.id;
-  
+
       const user = await UserModel.findById(userId);
       if (!user) {
         return BaseService.sendFailedResponse({ error: "User not found" });
       }
-  
+
       const filter = {
         user: userId,
         status: "active",
@@ -2670,81 +2723,85 @@ class UserService extends BaseService {
           { currentPeriodEnd: { $exists: false } },
         ],
       };
-  
-      let subscription = await SubscriptionModel.findOne(filter).populate("planId");
-  
+
+      let subscription = await SubscriptionModel.findOne(filter)
+        .sort({ createdAt: -1 })
+        .populate("planId")
+        .populate("coachId", "firstName lastName email image specialty isVerifiedCoach")
+        .populate("coaches.coach", "firstName lastName email image specialty isVerifiedCoach");
+
       if (!subscription) {
         return BaseService.sendSuccessResponse({
           message: "No active subscription",
           subscription: null,
         });
       }
-  
-      let subscriptionList = [];
-  
-      if (user.customerCode) {
+
+      // Sync renewal info from Paystack (paid subscriptions only)
+      if (!subscription.isGift && user.customerCode) {
         try {
-          const paystackSub = await paystackAxios.get(
-            `/customer/${user.customerCode}`
+          const paystackCustomer = await paystackAxios.get(`/customer/${user.customerCode}`);
+          const list = paystackCustomer.data?.data?.subscriptions || [];
+          const fetched = await Promise.all(
+            list.map(async (sub) => {
+              try {
+                const res = await paystackAxios.get(`/subscription/${sub.subscription_code}`);
+                return res.data.data;
+              } catch (err) {
+                return null;
+              }
+            })
           );
-          subscriptionList = paystackSub.data.data.subscriptions || [];
+          const matched = fetched
+            .filter(Boolean)
+            .find((sub) => sub.plan?.plan_code === subscription.paystackSubscriptionId);
+
+          if (matched) {
+            subscription.subscriptionCode = matched.subscription_code;
+            subscription.paystackEmailToken = matched.email_token;
+            if (matched.next_payment_date) {
+              subscription.nextPaymentDate = matched.next_payment_date;
+            }
+            // Paystack statuses: active | non-renewing | attention | completed | cancelled.
+            // Only our own enum values may be saved (saving "non-renewing"
+            // used to throw a validation error and break this endpoint).
+            if (["non-renewing", "cancelled", "completed"].includes(matched.status)) {
+              subscription.cancelAtPeriodEnd = true;
+            }
+            await subscription.save();
+          }
         } catch (error) {
-          console.log("Error from paystack customer check", error);
-  
-          if (error.response?.status === 404) {
-            subscriptionList = [];
-          } else {
-            return BaseService.sendFailedResponse({
-              error: "Error occured in getting the subscription status",
-            });
+          if (error.response?.status !== 404) {
+            console.log("Error from paystack customer check", error.response?.data || error.message);
           }
         }
       }
-  
-      // ✅ Optimized: Parallel fetching instead of sequential loop
-      if (subscriptionList.length) {
-        const fetchedSubscriptions = await Promise.all(
-          subscriptionList.map(async (sub) => {
-            try {
-              const res = await paystackAxios.get(
-                `/subscription/${sub.subscription_code}`
-              );
-              return res.data.data;
-            } catch (err) {
-              console.log("Error fetching subscription:", err);
-              return null;
-            }
-          })
-        );
-  
-        const matchedSub = fetchedSubscriptions.find(
-          (sub) =>
-            sub &&
-            sub.plan?.plan_code === subscription.paystackSubscriptionId
-        );
-  
-        if (matchedSub) {
-          subscription.subscriptionCode = matchedSub.subscription_code;
-          subscription.nextPaymentDate = matchedSub.next_payment_date;
-          subscription.status = matchedSub.status;
-          subscription.paystackEmailToken = matchedSub.email_token;
-  
-          await subscription.save(); // ✅ single save
-        }
-      }
-  
+
       const plan = subscription.planId;
-  
       const category = plan?.categories?.find(
         (cat) => cat._id.toString() === subscription.categoryId?.toString()
       );
-  
-      subscription = subscription.toObject();
-      subscription.categoryId = category || null;
-  
+
+      const result = subscription.toObject();
+      result.categoryId = category || null;
+      result.planId = plan?._id ? plan : result.planId;
+      result.user = String(result.user);
+      result.accessUntil = subscription.currentPeriodEnd || subscription.nextPaymentDate || null;
+      result.autoRenew = !subscription.isGift && !subscription.cancelAtPeriodEnd;
+      // Backwards compatible `status` for the app: "cancelled" while access remains
+      result.displayStatus = subscription.cancelAtPeriodEnd ? "cancelled" : "active";
+      result.myCoaches = UserService.collectCoaches(subscription);
+
+      const scheduled = await SubscriptionModel.findOne({ user: userId, status: "scheduled" })
+        .sort({ startDate: 1 })
+        .lean();
+      result.scheduledGift = scheduled
+        ? { startDate: scheduled.startDate, endDate: scheduled.currentPeriodEnd }
+        : null;
+
       return BaseService.sendSuccessResponse({
         message: "Subscription state retrieved successfully",
-        subscription,
+        subscription: result,
       });
     } catch (error) {
       console.log("Error in:", error);
@@ -2753,188 +2810,263 @@ class UserService extends BaseService {
       });
     }
   }
+
+  /** Unique list of coaches on a subscription (primary first). */
+  static collectCoaches(subscription) {
+    const list = [];
+    const seen = new Set();
+    const push = (coach, addedAt) => {
+      if (!coach) return;
+      const id = String(coach._id || coach);
+      if (seen.has(id)) return;
+      seen.add(id);
+      list.push(typeof coach === "object" && coach._id ? { ...(coach.toObject ? coach.toObject() : coach), addedAt } : { _id: id, addedAt });
+    };
+    push(subscription.coachId, subscription.startDate);
+    (subscription.coaches || []).forEach((c) => push(c.coach, c.addedAt));
+    return list;
+  }
+  /**
+   * Redeem a gift (#12, #13).
+   * Who activates? The RECIPIENT. The sender pays, a coupon code is emailed/
+   * texted to the recipient, and the recipient redeems it in the app.
+   *
+   * Recipient already Premium (#13): instead of refusing, pass
+   * `confirmQueue: true` and the gift is
+   *   - added on top of a gifted subscription (end date extended), or
+   *   - scheduled to start when a paid subscription ends (auto-renew is
+   *     turned off so the user is not charged while the gift runs).
+   * Without confirmQueue the API answers with code ACTIVE_SUBSCRIPTION_EXISTS
+   * and the dates, so the app can ask the user to confirm.
+   * coachId is optional — Premium users can pick/add coaches afterwards.
+   */
   async redeemCoupon(req) {
     try {
-      const { couponCode, coachId } = req.body;
+      const { couponCode, coachId, confirmQueue } = req.body;
       const userId = req.user.id;
 
       if (!couponCode) {
-        return BaseService.sendFailedResponse({
-          error: "CouponCode is required",
-        });
+        return BaseService.sendFailedResponse({ error: "CouponCode is required" });
       }
 
-      if (!coachId) {
-        return BaseService.sendFailedResponse({
-          error: "Coach Id is required",
-        });
-      }
-
-      // Fetch user
       const user = await UserModel.findById(userId);
       if (!user) {
         return BaseService.sendFailedResponse({ error: "User not found" });
       }
 
-      // Find coupon
-      const coupon = await CouponModel.findOne({ code: couponCode });
+      const coupon = await CouponModel.findOne({
+        code: String(couponCode).trim().toUpperCase(),
+      });
       if (!coupon) {
         return BaseService.sendFailedResponse({ error: "Coupon not found" });
       }
-      // const customerCode = coupon.customerCode;
-      // const authorizationCode = coupon.authorizationCode;
-
-      // Validate coupon expiration for 10 days
-
-      // const TEN_DAYS = 10 * 24 * 60 * 60 * 1000;
-
-      // if (Date.now() - coupon.createdAt.getTime() > coupon.expiresAt.getTime()) {
-      //   return BaseService.sendFailedResponse({ error: "Coupon has expired" });
-      // }
-
-      if (Date.now() > coupon.expiresAt.getTime()) {
-        return BaseService.sendFailedResponse({
-          error: "Coupon has expired",
-        });
-      }
-
-      // Validate coupon usage
       if (coupon.used) {
-        return BaseService.sendFailedResponse({
-          error: "Coupon has already been used",
-        });
+        return BaseService.sendFailedResponse({ error: "Coupon has already been used" });
+      }
+      if (Date.now() > coupon.expiresAt.getTime()) {
+        return BaseService.sendFailedResponse({ error: "Coupon has expired" });
       }
 
-      // Validate recipient
-      const normalizePhone = (phone) => phone?.replace(/\D/g, "");
-
+      const normalizePhone = (phone) => phone?.replace(/\D/g, "").slice(-10);
       const emailMatches =
-        coupon.recipientEmail?.toLowerCase() === user.email?.toLowerCase();
-
+        coupon.recipientEmail &&
+        coupon.recipientEmail.toLowerCase() === user.email?.toLowerCase();
       const phoneMatches =
         coupon.phoneNumber && user.phoneNumber
-          ? normalizePhone(coupon.phoneNumber) ===
-            normalizePhone(user.phoneNumber)
+          ? normalizePhone(coupon.phoneNumber) === normalizePhone(user.phoneNumber)
           : false;
+      const idMatches = coupon.recipientUserId && String(coupon.recipientUserId) === String(userId);
 
-      if (!emailMatches && !phoneMatches) {
-        return BaseService.sendFailedResponse({
-          error: "Coupon not valid for this user",
-        });
+      if (!emailMatches && !phoneMatches && !idMatches) {
+        return BaseService.sendFailedResponse({ error: "Coupon not valid for this user" });
+      }
+      if (String(coupon.giftedByUserId) === String(userId)) {
+        return BaseService.sendFailedResponse({ error: "You cannot redeem a gift you sent" });
       }
 
-      // Check if user already has an active subscription
-      const existingSub = await SubscriptionModel.findOne({
-        user: userId,
-        status: "active",
-      });
-
-      if (existingSub) {
-        return BaseService.sendFailedResponse({
-          error: "You already has an active subscription",
-        });
-      }
-
-      // Load plan from coupon
       const plan = await PlanModel.findOne({
         "categories.paystackSubscriptionId": coupon.planId,
       });
-
       if (!plan) {
-        return BaseService.sendFailedResponse({
-          error: "Associated plan not found",
-        });
+        return BaseService.sendFailedResponse({ error: "Associated plan not found" });
       }
-
-      // Find category from coupon or fallback (assuming coupon stores categoryDuration)
-      const paystackSubscriptionId = coupon.planId; // e.g., "monthly" or "yearly"
       const category = plan.categories.find(
-        (cat) => cat.paystackSubscriptionId === paystackSubscriptionId
+        (cat) => cat.paystackSubscriptionId === coupon.planId
       );
-
       if (!category) {
-        return BaseService.sendFailedResponse({
-          error: `Plan category not found`,
-        });
+        return BaseService.sendFailedResponse({ error: "Plan category not found" });
       }
 
-      let expiryDate = new Date();
-      if (category.duration === "monthly") {
-        expiryDate.setMonth(expiryDate.getMonth() + 1);
-      } else if (["yearly", "annually"].includes(category.duration)) {
-        expiryDate.setFullYear(expiryDate.getFullYear() + 1);
+      let coach = null;
+      if (coachId) {
+        coach = await UserModel.findOne({ _id: coachId, userType: "coach" });
+        if (!coach) return BaseService.sendFailedResponse({ error: "Coach not found" });
       }
 
-      // Create subscription in your DB
-      const subscription = await SubscriptionModel.create({
+      const addDuration = (date) => {
+        const d = new Date(date);
+        if (category.duration === "monthly") d.setMonth(d.getMonth() + 1);
+        else d.setFullYear(d.getFullYear() + 1);
+        return d;
+      };
+
+      const now = new Date();
+      const existingSub = await SubscriptionModel.findOne({
         user: userId,
-        planId: plan._id,
-        categoryId: category._id,
         status: "active",
-        startDate: new Date(),
-        expiryDate,
-        paystackSubscriptionId: paystackSubscriptionId,
-        coachId: coachId,
-        currentPeriodEnd: coupon.expiresAt,
-        isGift: true,
-        amount: category.price || 0
-      });
+        $or: [{ currentPeriodEnd: { $gt: now } }, { currentPeriodEnd: { $exists: false } }],
+      }).sort({ createdAt: -1 });
 
-      // Mark coupon as used
+      let subscription;
+      let outcome;
+
+      if (existingSub) {
+        const currentEnd = existingSub.currentPeriodEnd || existingSub.nextPaymentDate || now;
+
+        if (!confirmQueue) {
+          return BaseService.sendFailedResponse({
+            error: existingSub.isGift
+              ? `You already have Premium until ${new Date(currentEnd).toDateString()}. Redeeming this gift will extend it by one ${category.duration === "monthly" ? "month" : "year"}.`
+              : `You already have an active Premium subscription. This gift will start on ${new Date(currentEnd).toDateString()} when your current period ends, and auto-renewal will be turned off so you are not charged while the gift is running.`,
+            code: "ACTIVE_SUBSCRIPTION_EXISTS",
+            currentPeriodEnd: currentEnd,
+            giftStartsAt: currentEnd,
+            giftEndsAt: addDuration(currentEnd),
+            willExtend: !!existingSub.isGift,
+          });
+        }
+
+        if (existingSub.isGift) {
+          existingSub.currentPeriodEnd = addDuration(currentEnd);
+          if (coach) UserService.attachCoach(existingSub, coach._id);
+          await existingSub.save();
+          subscription = existingSub;
+          outcome = "extended";
+        } else {
+          // turn off auto-renew of the paid plan so the gift takes over
+          try {
+            if (existingSub.subscriptionCode && existingSub.paystackEmailToken) {
+              await paystackAxios.post("/subscription/disable", {
+                code: existingSub.subscriptionCode,
+                token: existingSub.paystackEmailToken,
+              });
+            }
+          } catch (err) {
+            console.log("Disable before gift failed:", err.response?.data?.message || err.message);
+          }
+          existingSub.cancelAtPeriodEnd = true;
+          await existingSub.save();
+
+          subscription = await SubscriptionModel.create({
+            user: userId,
+            planId: plan._id,
+            categoryId: category._id,
+            status: "scheduled",
+            startDate: currentEnd,
+            currentPeriodEnd: addDuration(currentEnd),
+            paystackSubscriptionId: coupon.planId,
+            coachId: coach?._id || existingSub.coachId,
+            coaches: existingSub.coaches,
+            isGift: true,
+            giftCouponId: coupon._id,
+            amount: category.price || 0,
+          });
+          outcome = "scheduled";
+        }
+      } else {
+        subscription = await SubscriptionModel.create({
+          user: userId,
+          planId: plan._id,
+          categoryId: category._id,
+          status: "active",
+          startDate: now,
+          // Bug fixed: this used to be the coupon's redemption deadline
+          currentPeriodEnd: addDuration(now),
+          paystackSubscriptionId: coupon.planId,
+          coachId: coach?._id,
+          coaches: coach ? [{ coach: coach._id }] : [],
+          isGift: true,
+          giftCouponId: coupon._id,
+          amount: category.price || 0,
+        });
+        outcome = "activated";
+      }
+
       coupon.used = true;
       coupon.usedByUserId = userId;
+      coupon.recipientUserId = userId;
+      coupon.usedAt = now;
       await coupon.save();
 
-      let chat = await ChatRoomModel.findOne({
-        type: "private",
-        participants: { $all: [user._id, coachId] },
-      });
-
-      if (!chat) {
-        chat = await ChatRoomModel.create({
-          type: "private",
-          participants: [user._id, coachId],
+      if (coach) {
+        await UserService.ensurePrivateChat(user._id, coach._id);
+        notifyUser(coach._id, {
+          title: "New client",
+          body: `${user.firstName || "A user"} ${user.lastName || ""} joined you through a gifted subscription.`.trim(),
+          type: "coach",
         });
       }
 
-      await NotificationModel.create({
-        userId,
-        title: "Coupon Redeemed",
-        body: `You have successfully redeemed your coupon for a ${category.duration} subscription.`,
-      });
+      const messages = {
+        activated: `Your ${category.duration} Premium gift is now active.`,
+        extended: `Your Premium has been extended to ${new Date(subscription.currentPeriodEnd).toDateString()}.`,
+        scheduled: `Your gift will start on ${new Date(subscription.startDate).toDateString()}.`,
+      };
 
-      await NotificationModel.create({
-        userId: coachId,
-        title: "Subscription Gift Redeemed",
-        body: `Your gifted subscription coupon has been redeemed by ${user.firstName} ${user.lastName}.`,
+      notifyUser(userId, { title: "Gift redeemed 🎁", body: messages[outcome], type: "gift" });
+      notifyUser(coupon.giftedByUserId, {
+        title: "Your gift was redeemed",
+        body: `${user.firstName || "Your friend"} has redeemed the Premium gift you sent.`,
+        type: "gift",
       });
 
       return BaseService.sendSuccessResponse({
-        message: "Subscription redeemed successfully",
+        message: messages[outcome],
+        outcome,
         subscription: {
           id: subscription._id,
           plan: plan.name,
           categoryDuration: category.duration,
           startDate: subscription.startDate,
-          expiryDate: subscription.expiryDate,
+          expiryDate: subscription.currentPeriodEnd,
           status: subscription.status,
           paystackSubscriptionId: subscription.paystackSubscriptionId,
         },
       });
     } catch (error) {
       console.error("Redeem coupon error:", error);
-      return BaseService.sendFailedResponse({ error: error.message });
+      return BaseService.sendFailedResponse({ error: this.server_error_message });
     }
   }
 
+  /** Make sure coachId is on the subscription (primary if none yet). */
+  static attachCoach(subscription, coachId) {
+    const id = String(coachId);
+    if (!subscription.coachId) subscription.coachId = coachId;
+    if (!(subscription.coaches || []).some((c) => String(c.coach) === id)) {
+      subscription.coaches.push({ coach: coachId });
+    }
+  }
+
+  static async ensurePrivateChat(userId, coachId) {
+    let chat = await ChatRoomModel.findOne({
+      type: "private",
+      participants: { $all: [userId, coachId] },
+    });
+    if (!chat) {
+      chat = await ChatRoomModel.create({ type: "private", participants: [userId, coachId] });
+    }
+    return chat;
+  }
   async cancelPlan(req) {
     try {
       const userId = req.user.id;
+      const reason = req.body?.reason;
 
       const subscription = await SubscriptionModel.findOne({
         user: userId,
         status: "active",
-      });
+      }).sort({ createdAt: -1 });
 
       if (!subscription) {
         return BaseService.sendFailedResponse({
@@ -2942,46 +3074,95 @@ class UserService extends BaseService {
         });
       }
 
-      // subscription.status = "cancelled";
-      // subscription.cancelledAt = new Date();
-      // await subscription.save();
-      const sub_code = subscription.subscriptionCode;
-      const token = subscription.paystackEmailToken;
-      let subscriptionStatus = "";
+      if (subscription.cancelAtPeriodEnd) {
+        return BaseService.sendSuccessResponse({
+          message: "Your subscription is already cancelled",
+          subscription: {
+            status: subscription.status,
+            cancelAtPeriodEnd: true,
+            accessUntil: subscription.currentPeriodEnd,
+          },
+        });
+      }
 
       if (!subscription.isGift) {
-        try {
-          const response = await paystackAxios.get(`/subscription/${sub_code}`);
-          const isSubActive = response.data.data.status;
+        const user = await UserModel.findById(userId);
+        let code = subscription.subscriptionCode;
+        let token = subscription.paystackEmailToken;
 
-          subscriptionStatus = isSubActive;
-
-          if (isSubActive == "active") {
-            const response = await paystackAxios.post("/subscription/disable", {
-              code: sub_code,
-              token: token,
-            });
+        // Resolve code/token from Paystack if they were never synced
+        if ((!code || !token) && user?.customerCode) {
+          try {
+            const customer = await paystackAxios.get(`/customer/${user.customerCode}`);
+            const subs = customer.data?.data?.subscriptions || [];
+            const match =
+              subs.find(
+                (s) =>
+                  s.status === "active" &&
+                  (s.plan?.plan_code === subscription.paystackSubscriptionId ||
+                    s.subscription_code === code)
+              ) || subs.find((s) => s.status === "active");
+            if (match) {
+              code = match.subscription_code;
+              token = match.email_token;
+            }
+          } catch (err) {
+            console.log("Paystack customer lookup failed:", err.response?.data?.message || err.message);
           }
-        } catch (error) {
-          const message = error.response.data.message;
-          console.log(message, "error from paystack");
-          return BaseService.sendFailedResponse({
-            error:
-              message || "Something went wrong disabling this subscription",
-          });
+        }
+
+        if (code && !token) {
+          try {
+            const details = await paystackAxios.get(`/subscription/${code}`);
+            token = details.data?.data?.email_token;
+          } catch (err) {
+            console.log("Paystack subscription lookup failed:", err.response?.data?.message || err.message);
+          }
+        }
+
+        if (code && token) {
+          try {
+            await paystackAxios.post("/subscription/disable", { code, token });
+          } catch (error) {
+            const message = error.response?.data?.message || "";
+            // Already disabled on Paystack is fine
+            if (!/already|not active|inactive/i.test(message)) {
+              console.log(message, "error from paystack");
+              return BaseService.sendFailedResponse({
+                error: message || "Something went wrong cancelling this subscription",
+              });
+            }
+          }
+          subscription.subscriptionCode = code;
+          subscription.paystackEmailToken = token;
+        } else {
+          console.log(`cancelPlan: no Paystack subscription found for user ${userId}; marking cancelled locally`);
         }
       }
 
-      // await SubscriptionModel.findByIdAndDelete(subscription._id)
+      subscription.cancelAtPeriodEnd = true;
+      subscription.cancelledAt = new Date();
+      subscription.cancelReason = reason;
+      await subscription.save();
+
+      notifyUser(userId, {
+        title: "Subscription cancelled",
+        body: subscription.currentPeriodEnd
+          ? `Auto-renewal is off. You keep Premium until ${new Date(subscription.currentPeriodEnd).toDateString()}.`
+          : "Auto-renewal is off.",
+        type: "subscription",
+      });
 
       return BaseService.sendSuccessResponse({
-        message:
-          subscriptionStatus === "active"
-            ? "Subscription cancelled Successfully"
-            : "You have already cancelled your subscription",
+        message: "Subscription cancelled successfully",
+        subscription: {
+          status: subscription.status,
+          cancelAtPeriodEnd: true,
+          accessUntil: subscription.currentPeriodEnd,
+        },
       });
     } catch (error) {
-      console.error("Create plan error:", error);
+      console.error("Cancel plan error:", error);
       return BaseService.sendFailedResponse({ error: "Failed to cancel plan" });
     }
   }
@@ -3660,38 +3841,26 @@ class UserService extends BaseService {
   }
   async deleteUser(req) {
     try {
-      const session = await mongoose.startSession();
-
       const userId = req.user.id;
-
       const user = await UserModel.findById(userId);
       if (!user) {
         return BaseService.sendFailedResponse({ error: "User not found" });
       }
+      if (user.userType === "admin") {
+        return BaseService.sendFailedResponse({
+          error: "Admin accounts must be removed by a super admin",
+        });
+      }
 
-      session.startTransaction();
-      await ChallengeActionModel.deleteMany({ userId }).session(session);
-      await DietActionModel.deleteMany({ userId }).session(session);
-      await FavoriteProductModel.deleteMany({ userId }).session(session);
-      await NotificationModel.deleteMany({ userId }).session(session);
-      await OrderModel.deleteMany({ userId }).session(session);
-      await SleepEntryModel.deleteMany({ userId }).session(session);
-      await WaterEntryModel.deleteMany({ userId }).session(session);
-      await WorkoutPlanActionModel.deleteMany({ userId }).session(session);
-
-      await UserModel.findByIdAndDelete(userId).session(session);
-
-      await session.commitTransaction();
-      session.endSession();
+      await deleteUserCascade(userId);
 
       return BaseService.sendSuccessResponse({
-        message: "User deleted successfully",
+        message: "Your account has been deleted",
       });
     } catch (error) {
-      await session.abortTransaction();
-      session.endSession();
+      console.error("deleteUser error:", error);
       return BaseService.sendFailedResponse({
-        error: "Failed to fetch sleep hours",
+        error: "Failed to delete account. Please try again later.",
       });
     }
   }
@@ -4246,13 +4415,20 @@ class UserService extends BaseService {
       /* ------------------------------------
        * 6️⃣ Summary (FIXED)
        * ----------------------------------*/
-      const nonNullBuckets = buckets.filter((b) => b.weight !== null);
+      // #9: current = latest logged entry, previous = the entry logged right
+      // before it (not the first day of the range). Several entries on the
+      // same day used to collapse into one bucket, so 75 kg then 70 kg showed
+      // previous = current = 70 kg.
+      const toKg = (w) => (w.unit === "lbs" ? Number(w.value) * 0.453592 : Number(w.value));
+      const sortedEntries = [...user.weights].sort(
+        (a, b) => new Date(a.recordedAt) - new Date(b.recordedAt)
+      );
+      const latestEntry = sortedEntries[sortedEntries.length - 1];
+      const previousEntry = sortedEntries.length > 1 ? sortedEntries[sortedEntries.length - 2] : null;
 
-      const previous = nonNullBuckets.length ? nonNullBuckets[0].weight : null;
-
-      const current = nonNullBuckets.length
-        ? nonNullBuckets[nonNullBuckets.length - 1].weight
-        : null;
+      const current = latestEntry ? toKg(latestEntry) : null;
+      const previous = previousEntry ? toKg(previousEntry) : null;
+      const changeKg = current !== null && previous !== null ? current - previous : null;
 
       let growth = null;
       let trend = "stable";
@@ -4271,13 +4447,18 @@ class UserService extends BaseService {
         meta: { range: rangeKey, unit: "kg" },
         summary: {
           current_weight: UserService.round(current, 1),
-          previous_weight: UserService.round(previous, 1),
-          growth_percentage: UserService.round(growth, 1),
+          previous_weight: previous !== null ? UserService.round(previous, 1) : null,
+          weight_change_kg: changeKg !== null ? UserService.round(changeKg, 1) : null,
+          current_recorded_at: latestEntry?.recordedAt || null,
+          previous_recorded_at: previousEntry?.recordedAt || null,
+          growth_percentage: growth !== null ? UserService.round(growth, 1) : null,
           bmi: userBmi,
           trend_direction: trend,
         },
         graph_data: buckets.map((b) => ({
           date: b.date.toISOString().split("T")[0],
+          // the app reads `weight`; `bmi` kept for older app versions
+          weight: b.weight !== null ? UserService.round(b.weight, 1) : null,
           bmi: b.weight !== null ? UserService.round(b.weight, 1) : null,
           label: UserService.formatLabel(b.date, "day"),
         })),
@@ -4478,18 +4659,32 @@ class UserService extends BaseService {
       const coachId = req.user.id;
       const now = new Date();
 
+      // Includes users who picked this coach as primary (coachId) or as one of
+      // several coaches (coaches[]). Gift subscriptions have no
+      // nextPaymentDate, so currentPeriodEnd is used instead.
       const subscriptions = await SubscriptionModel.find({
-        coachId: coachId,
         status: "active",
-        nextPaymentDate: { $gte: now },
+        $and: [
+          { $or: [{ coachId }, { "coaches.coach": coachId }] },
+          {
+            $or: [
+              { currentPeriodEnd: { $gte: now } },
+              { nextPaymentDate: { $gte: now } },
+              { currentPeriodEnd: { $exists: false } },
+            ],
+          },
+        ],
       })
         .populate({
           path: "user",
-          select: "-password -otp -emailToken", // remove sensitive fields
+          select: "-password -otp -emailToken",
         })
         .lean();
 
-      const users = subscriptions.map((sub) => sub.user).filter(Boolean);
+      const seen = new Set();
+      const users = subscriptions
+        .map((sub) => sub.user)
+        .filter((u) => u && !seen.has(String(u._id)) && seen.add(String(u._id)));
 
       return BaseService.sendSuccessResponse({
         message: users,
@@ -4501,7 +4696,6 @@ class UserService extends BaseService {
       });
     }
   }
-
   async getClientGrowthStats(req) {
     const ranges = getClientGrowthDateRanges();
 
@@ -4735,8 +4929,12 @@ class UserService extends BaseService {
        * So the most reliable field currently available is
        * recipientEmail.
        */
+      const phoneDigits = (user.phoneNumber || "").replace(/\D/g, "").slice(-10);
+      const receivedOr = [{ recipientUserId: user._id }];
+      if (user.email) receivedOr.push({ recipientEmail: new RegExp(`^${user.email.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") });
+      if (phoneDigits.length === 10) receivedOr.push({ phoneNumber: new RegExp(`${phoneDigits}$`) });
       const giftsReceived = await CouponModel.find({
-        recipientEmail: user.email,
+        $or: receivedOr,
       })
       .populate({
         path: "giftedByUserId",

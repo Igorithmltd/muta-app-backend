@@ -1,7 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const OrderController = require("../controllers/order.controller");
-const { ROUTE_CREATE_ORDER, ROUTE_GET_ALL_ORDERS, ROUTE_GET_ORDER, ROUTE_GET_USER_ORDER, ROUTE_CANCEL_ORDER, ROUTE_UPDATE_ORDER, ROUTE_GET_ORDER_PRICE } = require("../util/page-route");
+const { ROUTE_CREATE_ORDER, ROUTE_GET_ALL_ORDERS, ROUTE_GET_ORDER, ROUTE_GET_USER_ORDER, ROUTE_CANCEL_ORDER, ROUTE_UPDATE_ORDER, ROUTE_GET_ORDER_PRICE, ROUTE_RATE_ORDER } = require("../util/page-route");
 const auth = require("../middlewares/auth");
 const adminAuth = require("../middlewares/adminAuth");
 
@@ -372,7 +372,9 @@ router.get(ROUTE_GET_ORDER, auth, (req, res)=>{
  *       500:
  *         description: Server error
  */
-router.get(ROUTE_GET_ALL_ORDERS, auth, (req, res)=>{
+// Admin only (was open to any logged-in user). Supports filters: status,
+// paymentStatus, from, to, fromTime, toTime, customer, search, sort, page, limit
+router.get(ROUTE_GET_ALL_ORDERS, adminAuth, (req, res)=>{
     const orderController = new OrderController();
     return orderController.getAllOrders(req, res);
 });
@@ -419,6 +421,37 @@ router.get(ROUTE_GET_ALL_ORDERS, auth, (req, res)=>{
 router.put(ROUTE_CANCEL_ORDER+"/:id", auth, (req, res)=>{
     const orderController = new OrderController();
     return orderController.cancelOrder(req, res);
+});
+// The mobile app historically sent PATCH for cancellation, which returned 501.
+router.patch(ROUTE_CANCEL_ORDER+"/:id", auth, (req, res)=>{
+    const orderController = new OrderController();
+    return orderController.cancelOrder(req, res);
+});
+
+/**
+ * @swagger
+ * /order/rate-order/{id}:
+ *   post:
+ *     summary: Rate a delivered order (1-5) with an optional comment
+ *     tags: [Order]
+ *     security:
+ *       - bearerAuth: []
+ */
+router.post(ROUTE_RATE_ORDER+"/:id", auth, (req, res)=>{
+    const orderController = new OrderController();
+    return orderController.rateOrder(req, res);
+});
+
+/**
+ * @swagger
+ * /order/get-order/{id}:
+ *   get:
+ *     summary: Get one order (users - own orders, admins - any order)
+ *     tags: [Order]
+ */
+router.get(ROUTE_GET_ORDER+"/:id", auth, (req, res)=>{
+    const orderController = new OrderController();
+    return orderController.getOrderById(req, res);
 });
 
 /**

@@ -41,7 +41,8 @@ const WorkoutPlanSchema = new mongoose.Schema(
             duration: { type: Number },
             set: { type: Number },
             // time: { type: Number, required: true },
-            animation: { type: String, required: true },
+            // Not required for coach-created plans (coaches may use a YouTube link instead)
+            animation: { type: String },
             reps: { type: Number },
             restBetweenSet: { type: Number, required: true },
             instruction: { type: String, required: true },
@@ -77,9 +78,21 @@ const WorkoutPlanSchema = new mongoose.Schema(
     totalRatings: { type: Number, default: 0 },
     durationInDays: { type: Number, default: 0 },
     numberOfUsers: { type: Number, default: 0 },
+    // Ownership: admin-created plans are public; coach-created plans are
+    // private to the coach and the clients they are assigned to.
+    createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    creatorType: { type: String, enum: ["admin", "coach"], default: "admin" },
+    visibility: {
+      type: String,
+      enum: ["public", "private"],
+      default: "public",
+    },
+    assignedTo: [{ type: mongoose.Schema.Types.ObjectId, ref: "User" }],
   },
   { timestamps: true }
 );
+
+WorkoutPlanSchema.index({ createdBy: 1, creatorType: 1 });
 
 const WorkoutPlanModel = mongoose.model("WorkoutPlan", WorkoutPlanSchema);
 module.exports = WorkoutPlanModel;

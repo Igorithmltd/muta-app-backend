@@ -111,25 +111,21 @@ class PaystackService extends BaseService {
         });
       }
 
-      let amount = category.price * 100; // Amount in kobo
+      const fullAmount = Math.round(category.price * 100); // kobo
+      let amount = fullAmount;
+      let couponBalanceUsed = 0; // Naira
 
+      // Coupon balance (refunds of unredeemed gifts) is applied to gifts.
+      // Bug fixed: it was read with req.user._id (undefined) and deducted
+      // before payment, so it was either never used or lost on abandoned
+      // payments. It is now reserved here and deducted when payment succeeds.
       if (isGift) {
-        const couponBalance = await CouponBalanceModel.findOne({
-          userId: req.user._id,
-        });
-
+        const couponBalance = await CouponBalanceModel.findOne({ userId });
         if (couponBalance && Number(couponBalance.balance) > 0) {
-          // Convert balance to kobo
-          const availableBalance = Number(couponBalance.balance) * 100;
-
-          // Amount to deduct from coupon balance
-          const deduction = Math.min(availableBalance, amount);
-
-          // Reduce payable amount
+          const availableKobo = Math.round(Number(couponBalance.balance) * 100);
+          const deduction = Math.min(availableKobo, amount);
           amount -= deduction;
-
-          couponBalance.balance = (availableBalance - deduction) / 100;
-          await couponBalance.save();
+          couponBalanceUsed = deduction / 100;
         }
       }
 
@@ -233,10 +229,41 @@ class PaystackService extends BaseService {
         }
       }
 
+      const reference = generateReference(userId);
+
+      const metadata = {
+        type: isGift ? "gift" : "subscription",
+        amount,
+        fullAmount,
+        couponBalanceUsed,
+        payerId: userId,
+        planId,
+        categoryId,
+        ...(coachId && { coachId }),
+        duration,
+        paystackSubscriptionCode: paystackPlanCode,
+        isGift,
+        ...(isGift && {
+          gift: { recipientEmail, recipientName, phoneNumber, giftMessage },
+        }),
+      };
+
+      // Gift fully covered by coupon balance: no card payment needed
+      if (isGift && amount === 0) {
+        const { handleGiftSubscription } = require("../util/webHookHelpers");
+        await handleGiftSubscription({ reference }, user, metadata);
+        return BaseService.sendSuccessResponse({
+          message: {
+            status: true,
+            message: "Gift sent using your coupon balance",
+            data: { reference, paidWithCouponBalance: true, authorization_url: null },
+          },
+        });
+      }
+
       /* --------------------
          Initialize Paystack
       ---------------------*/
-      const reference = generateReference(userId);
 
       const paystackPayload = {
         email,
@@ -245,25 +272,7 @@ class PaystackService extends BaseService {
         channels: ["card"],
         ...(!isGift && { plan: paystackPlanCode }),
         // ...(planId && !isGift && {plan: paystackPlanCode}),
-        metadata: {
-          type: isGift ? "gift" : "subscription",
-          amount,
-          payerId: userId,
-          planId,
-          categoryId,
-          ...(coachId && {coachId}),
-          duration,
-          paystackSubscriptionCode: paystackPlanCode,
-          isGift,
-          ...(isGift && {
-            gift: {
-              recipientEmail,
-              recipientName,
-              phoneNumber,
-              giftMessage,
-            },
-          }),
-        },
+        metadata,
       };
 
       const response = await this.axiosInstance.post(

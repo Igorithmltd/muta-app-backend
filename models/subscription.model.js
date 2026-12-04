@@ -20,7 +20,9 @@ const SubscriptionSchema = new mongoose.Schema(
     // reference: { type: String, required: true },
     status: {
       type: String,
-      enum: ["active", "pending", "cancelled", "expired"],
+      // scheduled = a gift redeemed while another subscription was active;
+      // it starts automatically when that one ends (see cron).
+      enum: ["active", "pending", "cancelled", "expired", "scheduled", "failed"],
       default: "pending",
     },
     startDate: { type: Date, default: Date.now },
@@ -36,12 +38,26 @@ const SubscriptionSchema = new mongoose.Schema(
     planCode: {type: String},
     authorizationCode: {type: String},
     paystackEmailToken: {type: String},
-    amount: {type: Number}
+    amount: {type: Number},
+    // User cancelled auto-renew: access continues until currentPeriodEnd
+    cancelAtPeriodEnd: { type: Boolean, default: false },
+    cancelReason: { type: String },
+    // Premium users can be subscribed to more than one coach.
+    // coachId is kept as the "primary" coach for backward compatibility.
+    coaches: [
+      {
+        coach: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+        addedAt: { type: Date, default: Date.now },
+      },
+    ],
+    giftCouponId: { type: mongoose.Schema.Types.ObjectId, ref: "Coupon" },
   },
   { timestamps: true }
 );
 
 SubscriptionSchema.index({ user: 1, status: 1 });
+SubscriptionSchema.index({ "coaches.coach": 1, status: 1 });
+SubscriptionSchema.index({ coachId: 1, status: 1 });
 
 SubscriptionSchema.index({
   authorizationCode: 1,

@@ -1,55 +1,60 @@
 const AdminService = require("../services/admin.service");
-const  BaseController = require("./base");
+const OrderService = require("../services/order.service");
+const ChatService = require("../services/chat.service");
+const BaseController = require("./base");
 
-class AdminController extends BaseController{
-    async getAllUsers(req, res){
-        const adminService = new AdminService()
-        const getAllUsers = await adminService.getAllUsers(req)
-        if(!getAllUsers.success){
-            return BaseController.sendFailedResponse(res, getAllUsers.data)
-        }
-        return BaseController.sendSuccessResponse(res, getAllUsers.data)
-    }
-    async getSavings(req, res){
-        const adminService = new AdminService()
-        const getSavings = await adminService.getSavings(req)
-        if(!getSavings.success){
-            return BaseController.sendFailedResponse(res, getSavings.data)
-        }
-        return BaseController.sendSuccessResponse(res, getSavings.data)
-    }
-    async dashboardStat(req, res){
-        const adminService = new AdminService()
-        const dashboardStat = await adminService.dashboardStat(req)
-        if(!dashboardStat.success){
-            return BaseController.sendFailedResponse(res, dashboardStat.data)
-        }
-        return BaseController.sendSuccessResponse(res, dashboardStat.data)
-    }
-    // async loginUser(req, res){
-    //     const adminService = new AdminService()
-    //     const loginUser = await adminService.loginUser(req, res)
-        // if(!loginUser.success){
-        //     return BaseController.sendFailedResponse(res, loginUser.data)
-        // }
-        // return BaseController.sendSuccessResponse(res, loginUser.data)
-    // }
-    // async getUser(req, res){
-    //     const adminService = new AdminService()
-    //     const getUser = await adminService.getUser(req, res)
-    //     if(!getUser.success){
-    //         return BaseController.sendFailedResponse(res, getUser.data)
-    //     }
-    //     return BaseController.sendSuccessResponse(res, getUser.data)
-    // }
-    // async refreshToken(req, res){
-    //     const adminService = new AdminService()
-    //     const refreshToken = await adminService.refreshToken(req, res)
-    //     if(!refreshToken.success){
-    //         return BaseController.sendFailedResponse(res, refreshToken.data)
-    //     }
-    //     return BaseController.sendSuccessResponse(res, refreshToken.data)
-    // }
-}
+/** Small helper: run a service method and send the standard response. */
+const handle = (fn) => async (req, res) => {
+  try {
+    const result = await fn(req);
+    if (!result.success) return BaseController.sendFailedResponse(res, result.data);
+    return BaseController.sendSuccessResponse(res, result.data);
+  } catch (error) {
+    console.error("Admin controller error:", error);
+    return BaseController.sendFailedResponse(res, {
+      error: "Something went wrong. Please try again later",
+      statusCode: 500,
+    });
+  }
+};
 
-module.exports = AdminController
+const admin = () => new AdminService();
+
+class AdminController extends BaseController {}
+
+AdminController.getMe = handle((req) => admin().getMe(req));
+
+// admins (super admin)
+AdminController.listAdmins = handle((req) => admin().listAdmins(req));
+AdminController.createAdmin = handle((req) => admin().createAdmin(req));
+AdminController.updateAdmin = handle((req) => admin().updateAdmin(req));
+AdminController.deleteAdmin = handle((req) => admin().deleteAdmin(req));
+
+// users
+AdminController.listUsers = handle((req) => admin().listUsers(req));
+AdminController.getUserDetails = handle((req) => admin().getUserDetails(req));
+AdminController.updateUser = handle((req) => admin().updateUser(req));
+AdminController.updateUserStatus = handle((req) => admin().updateUserStatus(req));
+AdminController.deleteUser = handle((req) => admin().deleteUser(req));
+
+// dashboard
+AdminController.dashboardStats = handle(() => admin().dashboardStats());
+
+// coaches
+AdminController.listCoachApplications = handle((req) => admin().listCoachApplications(req));
+AdminController.approveCoach = handle((req) => admin().setCoachVerification(req, "approve"));
+AdminController.rejectCoach = handle((req) => admin().setCoachVerification(req, "reject"));
+AdminController.revokeCoach = handle((req) => admin().setCoachVerification(req, "revoke"));
+
+// orders
+AdminController.listOrders = handle((req) => new OrderService().getAllOrders(req));
+AdminController.getOrder = handle((req) => new OrderService().getOrderById(req));
+AdminController.updateOrderStatus = handle((req) => new OrderService().updateOrderStatus(req));
+AdminController.orderReviews = handle((req) => new OrderService().getOrderReviews(req));
+
+// forum
+AdminController.flaggedMessages = handle((req) => admin().listFlaggedMessages(req));
+AdminController.flagMessage = handle((req) => new ChatService().flagMessage(req));
+AdminController.deleteMessage = handle((req) => new ChatService().deleteMessage(req));
+
+module.exports = AdminController;

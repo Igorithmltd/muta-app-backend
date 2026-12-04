@@ -1,3 +1,4 @@
+const adminOrCoachAuth = require("../middlewares/adminOrCoachAuth");
 const WorkoutplanController = require("../controllers/workoutplan.controller");
 const adminAuth = require("../middlewares/adminAuth");
 const auth = require("../middlewares/auth");
@@ -187,7 +188,7 @@ const router = require("express").Router();
  *       500:
  *         description: Server error
  */
-router.post(ROUTE_CREATE_WORKOUTPLAN, adminAuth, (req, res) => {
+router.post(ROUTE_CREATE_WORKOUTPLAN, adminOrCoachAuth, (req, res) => {
   const workoutplanController = new WorkoutplanController();
   return workoutplanController.createWorkoutplan(req, res);
 });
@@ -587,7 +588,7 @@ router.get(ROUTE_GET_WORKOUTPLAN + "/:id", auth, (req, res) => {
  *       500:
  *         description: Server error
  */
-router.put(ROUTE_UPDATE_WORKOUTPLAN + "/:id", adminAuth, (req, res) => {
+router.put(ROUTE_UPDATE_WORKOUTPLAN + "/:id", adminOrCoachAuth, (req, res) => {
   const workoutplanController = new WorkoutplanController();
   return workoutplanController.updateWorkoutPlan(req, res);
 });
@@ -629,7 +630,7 @@ router.put(ROUTE_UPDATE_WORKOUTPLAN + "/:id", adminAuth, (req, res) => {
  *       500:
  *         description: Server error
  */
-router.delete(ROUTE_DELETE_WORKOUTPLAN + "/:id", adminAuth, (req, res) => {
+router.delete(ROUTE_DELETE_WORKOUTPLAN + "/:id", adminOrCoachAuth, (req, res) => {
   const workoutplanController = new WorkoutplanController();
   return workoutplanController.deleteWorkoutPlan(req, res);
 });
@@ -2515,6 +2516,39 @@ router.post(ROUTE_CREATE_COACH_RECOMMEND_WORKOUTPLAN, coachAuth, (req, res) => {
 router.get(ROUTE_COACH_RECOMMENDED_WORKOUTPLANS, auth, (req, res) => {
   const workoutplanController = new WorkoutplanController();
   return workoutplanController.getCoachRecommendWorkoutplan(req, res);
+});
+
+
+const { ROUTE_COACH_WORKOUTPLANS, ROUTE_ASSIGN_WORKOUTPLAN } = require("../util/page-route");
+
+/**
+ * @swagger
+ * /workoutplan/coach-workoutplans:
+ *   get:
+ *     summary: Workout plans created by the logged-in coach (private to the coach and assigned clients)
+ *     tags: [WorkoutPlan]
+ *     security: [{ bearerAuth: [] }]
+ * /workoutplan/assign-workoutplan:
+ *   post:
+ *     summary: Coach shares a workout plan with one or more of their clients
+ *     tags: [WorkoutPlan]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               workoutplanId: { type: string }
+ *               userIds: { type: array, items: { type: string } }
+ */
+router.get(ROUTE_COACH_WORKOUTPLANS, coachAuth, (req, res) => {
+  const workoutplanController = new WorkoutplanController();
+  return workoutplanController.coachWorkoutplans(req, res);
+});
+router.post(ROUTE_ASSIGN_WORKOUTPLAN, coachAuth, (req, res) => {
+  const workoutplanController = new WorkoutplanController();
+  return workoutplanController.assignWorkoutplan(req, res);
 });
 
 module.exports = router;

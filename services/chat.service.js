@@ -4,8 +4,10 @@ const validateData = require("../util/validate");
 const ChatRoomModel = require("../models/chatModel");
 const MessageModel = require("../models/message.model");
 const mongoose = require("mongoose");
+const UserModel = require("../models/user.model");
+const { notifyUser } = require("../util/notify");
 
-class UserService extends BaseService {
+class ChatService extends BaseService {
   async createMessage(req) {
     const post = req.body;
     const userId = req.user.id;
@@ -27,6 +29,10 @@ class UserService extends BaseService {
     }
 
     const { message, roomId, receiverId } = post;
+    // Optional: user ids tagged in the message (e.g. admin tagging a user)
+    const mentions = Array.isArray(post.mentions)
+      ? post.mentions.filter((id) => mongoose.isValidObjectId(id))
+      : [];
 
     const newMessage = await MessageModel.create({
       senderId: userId,
@@ -34,7 +40,23 @@ class UserService extends BaseService {
       readBy: [userId],
       message: message,
       roomId: roomId,
+      mentions,
     });
+
+    if (mentions.length) {
+      const sender = await UserModel.findById(userId).select("firstName lastName userType");
+      const senderName =
+        sender?.userType === "admin" ? "MutaFit Admin" : sender?.firstName || "Someone";
+      for (const mentioned of mentions) {
+        if (String(mentioned) === String(userId)) continue;
+        notifyUser(mentioned, {
+          title: "You were mentioned in the forum",
+          body: `${senderName}: ${String(message).slice(0, 80)}`,
+          type: "forum",
+          data: { roomId: String(roomId), messageId: String(newMessage._id) },
+        });
+      }
+    }
 
     return BaseService.sendSuccessResponse({
       message: newMessage,
@@ -117,8 +139,12 @@ class UserService extends BaseService {
       filter.createdAt = { $lt: beforeTime };
     }
 
-    if(req.user.userType == 'user'){
-      filter.isFlagged = false
+    // Deleted messages are never returned. Flagged messages are hidden from
+    // users and coaches; admins still get them (with isFlagged = true) so the
+    // admin forum view can mark them visibly.
+    filter.isDeleted = { $ne: true };
+    if (req.user.userType !== 'admin') {
+      filter.isFlagged = { $ne: true };
     }
 
     const messages = await MessageModel.find(filter)
@@ -188,8 +214,9 @@ class UserService extends BaseService {
         message: { $regex: keyword, $options: "i" }, // contains keyword anywhere
       }
 
-      if(req.user.userType == 'user'){
-        filter.isFlagged = false
+      filter.isDeleted = { $ne: true };
+      if (req.user.userType !== 'admin') {
+        filter.isFlagged = { $ne: true };
       }
 
       const messages = await MessageModel.find(filter)
@@ -275,8 +302,9 @@ class UserService extends BaseService {
         filter.roomId = roomId
       }
 
-      if(req.user.userType == 'user'){
-        filter.isFlagged = false
+      filter.isDeleted = { $ne: true };
+      if (req.user.userType !== 'admin') {
+        filter.isFlagged = { $ne: true };
       }
 
       const messages = await MessageModel.find(filter)
@@ -322,30 +350,95 @@ class UserService extends BaseService {
       return BaseService.sendFailedResponse({ error: error.message });
     }
   }
+  /**
+   * Admin flags / unflags a forum message (#26, #27).
+   * Body (optional): { flagged: boolean, reason: string }. Without `flagged`
+   * the flag is toggled (old behaviour).
+   * Fixes: `res` was undefined when the message did not exist, and nothing
+   * told connected clients, so the admin saw "no response".
+   */
   async flagMessage(req) {
     try {
-    const { id: messageId } = req.params;
+      const { id: messageId } = req.params;
 
-    if (!mongoose.Types.ObjectId.isValid(messageId)) {
-      return BaseService.sendFailedResponse({ error: "Invalid message ID" });
-    }
-    const message = await MessageModel.findById(messageId);
-    if (!message) {
-      return res.status(404).json({ error: "Message not found" });
-    }
-    const isFlagged = message.isFlagged
+      if (!mongoose.Types.ObjectId.isValid(messageId)) {
+        return BaseService.sendFailedResponse({ error: "Invalid message ID" });
+      }
+      const message = await MessageModel.findById(messageId);
+      if (!message || message.isDeleted) {
+        return BaseService.sendFailedResponse({ error: "Message not found" }, 404);
+      }
 
-    message.isFlagged = !message.isFlagged;
+      const flagged =
+        typeof req.body?.flagged === "boolean" ? req.body.flagged : !message.isFlagged;
 
-    await message.save();
+      message.isFlagged = flagged;
+      message.flaggedBy = flagged ? req.user.id : undefined;
+      message.flaggedAt = flagged ? new Date() : undefined;
+      message.flagReason = flagged ? req.body?.reason : undefined;
+      await message.save();
+
+      ChatService.emitToRoom(message.roomId, "messageFlagged", {
+        messageId: String(message._id),
+        roomId: String(message.roomId),
+        isFlagged: flagged,
+        flaggedAt: message.flaggedAt || null,
+      });
 
       return BaseService.sendSuccessResponse({
-        message: `Message ${isFlagged ? "unflagged" : "flagged"} successfully`,
+        message: `Message ${flagged ? "flagged" : "unflagged"} successfully`,
+        data: {
+          _id: message._id,
+          isFlagged: message.isFlagged,
+          flaggedAt: message.flaggedAt,
+          flagReason: message.flagReason,
+        },
       });
     } catch (error) {
       return BaseService.sendFailedResponse({ error: error.message });
     }
   }
+
+  /** Admin deletes (soft) a forum message. Senders may delete their own. */
+  async deleteMessage(req) {
+    try {
+      const { id: messageId } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(messageId)) {
+        return BaseService.sendFailedResponse({ error: "Invalid message ID" });
+      }
+      const message = await MessageModel.findById(messageId);
+      if (!message || message.isDeleted) {
+        return BaseService.sendFailedResponse({ error: "Message not found" }, 404);
+      }
+      const isOwner = String(message.senderId) === String(req.user.id);
+      if (req.user.userType !== "admin" && !isOwner) {
+        return BaseService.sendFailedResponse({ error: "You can only delete your own messages" }, 403);
+      }
+
+      message.isDeleted = true;
+      message.deletedBy = req.user.id;
+      message.deletedAt = new Date();
+      await message.save();
+
+      ChatService.emitToRoom(message.roomId, "messageDeleted", {
+        messageId: String(message._id),
+        roomId: String(message.roomId),
+      });
+
+      return BaseService.sendSuccessResponse({ message: "Message deleted successfully" });
+    } catch (error) {
+      return BaseService.sendFailedResponse({ error: error.message });
+    }
+  }
+
+  static emitToRoom(roomId, event, payload) {
+    try {
+      const { getIO } = require("../config/socket");
+      getIO().to(String(roomId)).emit(event, payload);
+    } catch (error) {
+      // socket not initialised (e.g. scripts/tests) — ignore
+    }
+  }
 }
 
-module.exports = UserService;
+module.exports = ChatService;

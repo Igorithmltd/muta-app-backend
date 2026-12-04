@@ -132,6 +132,13 @@ class ProductController extends BaseController{
         }
         return BaseController.sendSuccessResponse(res, getAllProductReview.data)
     }
+    async validateProduct(req, res){
+        const result = await new ProductService().validateProduct(req)
+        if(!result.success){
+            return BaseController.sendFailedResponse(res, result.data)
+        }
+        return BaseController.sendSuccessResponse(res, result.data)
+    }
 }
 
 module.exports = ProductController

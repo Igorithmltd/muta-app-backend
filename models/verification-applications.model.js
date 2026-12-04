@@ -9,7 +9,7 @@ const VerificationApplicationSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["pending", "approved", "rejected"],
+      enum: ["pending", "approved", "rejected", "revoked"],
       default: "pending",
     },
     governmentIssuedId: {
@@ -22,6 +22,11 @@ const VerificationApplicationSchema = new mongoose.Schema(
     },
     submittedAt: Date,
     reviewedAt: Date,
+    reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    revokedAt: Date,
+    revokedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+    revokeReason: String,
+    rejectReason: String,
   },
   { timestamps: true }
 );

@@ -69,6 +69,19 @@ const {
   ROUTE_GET_SUBSCRIPTION_STATS
 } = require("../util/page-route");
 
+const F = require("../controllers/feature.controller");
+const {
+  ROUTE_UPDATE_SPECIALTIES,
+  ROUTE_GET_INACTIVE_CLIENTS,
+  ROUTE_MY_COACHES,
+  ROUTE_ADD_COACH,
+  ROUTE_REMOVE_COACH,
+  ROUTE_GIFT_OVERVIEW,
+  ROUTE_QUICK_STATS,
+  ROUTE_LOG_STEPS,
+  ROUTE_GET_STEPS,
+} = require("../util/page-route");
+
 const router = require("express").Router();
 
 /**
@@ -4305,5 +4318,103 @@ router.get(ROUTE_GET_SUBSCRIPTION_STATS, [auth], (req, res) => {
   return userController.getSubscriptionStats(req, res);
 });
 
+
+
+/* ====================================================================== */
+/* Client observations update                                             */
+/* ====================================================================== */
+
+/**
+ * @swagger
+ * /users/update-specialties:
+ *   put:
+ *     summary: Coach adds/removes specialties at any time (even after approval)
+ *     tags: [Coach]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               specialty: { type: array, items: { type: string }, example: ["Weight loss", "Strength"] }
+ */
+router.put(ROUTE_UPDATE_SPECIALTIES, coachAuth, F.updateSpecialties);
+
+/**
+ * @swagger
+ * /users/inactive-clients:
+ *   get:
+ *     summary: Coach's clients with no activity for `days` days (default 3)
+ *     tags: [Coach]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: query
+ *         name: days
+ *         schema: { type: integer, example: 3 }
+ */
+router.get(ROUTE_GET_INACTIVE_CLIENTS, coachAuth, F.inactiveClients);
+
+/**
+ * @swagger
+ * /users/my-coaches:
+ *   get:
+ *     summary: Coaches the Premium user is subscribed to (each with chatRoomId)
+ *     tags: [Subscription]
+ *     security: [{ bearerAuth: [] }]
+ * /users/add-coach:
+ *   post:
+ *     summary: Premium user subscribes to an additional coach (max MAX_COACHES_PER_SUBSCRIPTION, default 3)
+ *     tags: [Subscription]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema: { type: object, properties: { coachId: { type: string } } }
+ * /users/remove-coach/{coachId}:
+ *   delete:
+ *     summary: Premium user removes a coach
+ *     tags: [Subscription]
+ *     security: [{ bearerAuth: [] }]
+ */
+router.get(ROUTE_MY_COACHES, auth, F.myCoaches);
+router.post(ROUTE_ADD_COACH, auth, F.addCoach);
+router.delete(ROUTE_REMOVE_COACH + "/:coachId", auth, F.removeCoach);
+
+/**
+ * @swagger
+ * /users/gift-overview:
+ *   get:
+ *     summary: Gift page data - first-time flag, counts (sent/received/used), history and previous recipients
+ *     tags: [Subscription]
+ *     security: [{ bearerAuth: [] }]
+ */
+router.get(ROUTE_GIFT_OVERVIEW, auth, F.giftOverview);
+
+/**
+ * @swagger
+ * /users/quick-stats:
+ *   get:
+ *     summary: Actionable Quick Stats for the user dashboard (insights with suggested actions)
+ *     tags: [Users]
+ *     security: [{ bearerAuth: [] }]
+ * /users/log-steps:
+ *   put:
+ *     summary: Sync today's step count from the device
+ *     tags: [Users]
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema: { type: object, properties: { steps: { type: integer }, date: { type: string, example: "2026-12-04" }, goal: { type: integer } } }
+ * /users/get-steps:
+ *   get:
+ *     summary: Today's steps and history (days, default 7)
+ *     tags: [Users]
+ *     security: [{ bearerAuth: [] }]
+ */
+router.get(ROUTE_QUICK_STATS, auth, F.quickStats);
+router.put(ROUTE_LOG_STEPS, auth, F.logSteps);
+router.get(ROUTE_GET_STEPS, auth, F.getSteps);
 
 module.exports = router;

@@ -11,12 +11,16 @@ class ProductService extends BaseService {
     try {
       const post = req.body;
 
+      // #30: weight/price may be decimals (e.g. 1.5 kg) and numeric strings
+      // from form inputs are accepted.
+      ProductService.coerceNumbers(post);
+
       // Validate main product fields
       const validateRule = {
         title: "string|required",
         description: "string|required",
-        price: "integer|required",
-        weight: "integer|required",
+        price: "numeric|required|min:0",
+        weight: "numeric|required|min:0",
         category: "string|required",
         keyFeatures: "array|required",
         images: "array|required",
@@ -27,6 +31,7 @@ class ProductService extends BaseService {
         required: ":attribute is required",
         "string.string": ":attribute must be a string.",
         "integer.integer": ":attribute must be an integer.",
+        "numeric.numeric": ":attribute must be a number (e.g. 1 or 1.5).",
         "array.array": ":attribute must be an array.",
       };
 
@@ -69,6 +74,77 @@ class ProductService extends BaseService {
     } catch (error) {
       console.log(error, "the error");
       return BaseService.sendFailedResponse(this.server_error_message);
+    }
+  }
+  /** Convert numeric strings ("1.5", "2,000") to numbers in place. */
+  static coerceNumbers(post) {
+    const toNum = (v) => {
+      if (typeof v === "string" && v.trim() !== "") {
+        const n = Number(v.replace(/,/g, "").trim());
+        return Number.isFinite(n) ? n : v;
+      }
+      return v;
+    };
+    if (!post) return post;
+    post.price = toNum(post.price);
+    post.weight = toNum(post.weight);
+    if (Array.isArray(post.variations)) {
+      for (const v of post.variations) {
+        v.stock = toNum(v.stock);
+        if (v.price !== undefined) v.price = toNum(v.price);
+        if (v.weight !== undefined) v.weight = toNum(v.weight);
+      }
+    }
+    return post;
+  }
+
+  /**
+   * #30 — validate one step of the admin "Add product" wizard before moving
+   * on, so mistakes are caught on the page where they were made.
+   * Body: { step: "details" | "variations" | "all", ...fields }
+   * Returns { valid, errors: { field: message } }.
+   */
+  async validateProduct(req) {
+    try {
+      const post = ProductService.coerceNumbers({ ...(req.body || {}) });
+      const step = post.step || "all";
+      const errors = {};
+      const isNum = (v) => typeof v === "number" && Number.isFinite(v);
+
+      if (step === "details" || step === "all") {
+        if (!post.title || !String(post.title).trim()) errors.title = "Title is required";
+        if (!post.description || !String(post.description).trim()) errors.description = "Description is required";
+        if (!isNum(post.price) || post.price < 0) errors.price = "Price must be a number, e.g. 15000";
+        if (!isNum(post.weight) || post.weight < 0) errors.weight = "Weight must be a number in kg, e.g. 1 or 1.5";
+        if (!post.category) errors.category = "Category is required";
+        if (post.title && !errors.title) {
+          const exists = await ProductModel.findOne({
+            title: post.title,
+            ...(post.productId ? { _id: { $ne: post.productId } } : {}),
+          }).select("_id");
+          if (exists) errors.title = "A product with this title already exists";
+        }
+      }
+      if (step === "variations" || step === "all") {
+        if (!Array.isArray(post.variations) || !post.variations.length) {
+          errors.variations = "Add at least one variation";
+        } else {
+          post.variations.forEach((v, i) => {
+            if (!v.color) errors[`variations.${i}.color`] = "Colour is required";
+            if (!v.size) errors[`variations.${i}.size`] = "Size is required";
+            if (!isNum(v.stock) || v.stock < 0) errors[`variations.${i}.stock`] = "Stock must be a number";
+          });
+        }
+        if (step === "all" && (!Array.isArray(post.images) || !post.images.length)) {
+          errors.images = "Add at least one product image";
+        }
+      }
+
+      return BaseService.sendSuccessResponse({
+        message: { valid: Object.keys(errors).length === 0, errors },
+      });
+    } catch (error) {
+      return BaseService.sendFailedResponse({ error: this.server_error_message });
     }
   }
   async getAllProducts(req) {
@@ -129,6 +205,7 @@ class ProductService extends BaseService {
   }
   async updateProduct(req) {
     try {
+      ProductService.coerceNumbers(req.body);
       const { id } = req.params;
       const post = req.body;
 

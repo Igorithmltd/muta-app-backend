@@ -66,6 +66,14 @@ class ChatController extends BaseController{
         }
         return BaseController.sendSuccessResponse(res, flagMessage.data)
     }
+    async deleteMessage(req, res){
+        const chatService = new ChatService()
+        const result = await chatService.deleteMessage(req)
+        if(!result.success){
+            return BaseController.sendFailedResponse(res, result.data)
+        }
+        return BaseController.sendSuccessResponse(res, result.data)
+    }
     async unreadUserMessages(req, res){
         const chatService = new ChatService()
         const unreadUserMessages = await chatService.unreadUserMessages(req)

@@ -1,6 +1,7 @@
 require("dotenv").config();
 require("./lib/cron/updateDietStatus.js");
 require("./lib/cron/updateSubscriptionPlan.js");
+require("./lib/cron/inactiveClientAlerts.js");
 const express = require("express");
 const http = require("http");
 const router = require("./routes");

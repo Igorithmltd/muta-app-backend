@@ -7,11 +7,12 @@ const NotificationSchema = new mongoose.Schema(
     body: { type: String, required: true },
     type: {
       type: String,
-      enum: ['streak', 'weight', 'challenge', 'system'], // add more types as needed
+      enum: ['streak', 'weight', 'challenge', 'system', 'coach', 'order', 'gift', 'forum', 'subscription'], // add more types as needed
       default: 'system',
     },
     // timestamp: { type: Date, default: Date.now },
     isRead: {type: Boolean, default: false},
+    data: { type: mongoose.Schema.Types.Mixed },
   },
   { timestamps: true }
 );

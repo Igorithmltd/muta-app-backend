@@ -536,4 +536,26 @@ router.post(ROUTE_REFRESH_TOKEN, (req, res)=>{
     return userController.refreshToken(req, res)
 })
 
-module.exports = router
+
+const F = require("../controllers/feature.controller");
+const { ROUTE_ADMIN_VERIFY_2FA, ROUTE_ADMIN_RESEND_2FA } = require("../util/page-route");
+
+/**
+ * @swagger
+ * /auth/admin/verify-2fa:
+ *   post:
+ *     summary: Admin login step 2 when ADMIN_2FA_ENABLED=true. Returns the same payload as /auth/login.
+ *     tags: [Auth]
+ *     requestBody:
+ *       content:
+ *         application/json:
+ *           schema: { type: object, properties: { twoFactorToken: { type: string }, otp: { type: string } } }
+ * /auth/admin/resend-2fa:
+ *   post:
+ *     summary: Resend the admin email code
+ *     tags: [Auth]
+ */
+router.post(ROUTE_ADMIN_VERIFY_2FA, F.verifyAdmin2FA);
+router.post(ROUTE_ADMIN_RESEND_2FA, F.resendAdmin2FA);
+
+module.exports = router;

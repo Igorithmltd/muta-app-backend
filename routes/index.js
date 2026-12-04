@@ -12,7 +12,7 @@ const cartRouter = require('./cart')
 const orderRouter = require('./order')
 const chatRouter = require('./chat')
 const callLogRouter = require('./call-log')
-// const adminRouter = require('./admin')
+const adminRouter = require('./admin')
 
 
 router.use('/users', userRouter)
@@ -27,6 +27,6 @@ router.use('/cart', cartRouter)
 router.use('/order', orderRouter)
 router.use('/chat', chatRouter)
 router.use('/calls', callLogRouter)
-// router.use('/admin', adminRouter)
+router.use('/admin', adminRouter)
 
 module.exports = router

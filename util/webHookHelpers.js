@@ -7,6 +7,8 @@ const PaymentModel = require("../models/payment.model");
 const SubscriptionModel = require("../models/subscription.model");
 const UserModel = require("../models/user.model");
 const sendEmail = require("./emailService");
+const CouponBalanceModel = require("../models/couponBalance");
+const { notifyUser } = require("./notify");
 const otpSend = require("./otpSend");
 
 async function handleChargeSuccess(data) {
@@ -128,9 +130,14 @@ async function handlePaymentFailed(data) {
 
 async function handleSubscriptionDisable(data) {
   try {
-    // await SubscriptionModel.findOneAndDelete(
-    //   { subscriptionCode: data.subscription_code }
-    // );
+    // Auto-renew turned off (by the user, us, or Paystack). Access continues
+    // until currentPeriodEnd; the daily cron expires it afterwards.
+    if (data?.subscription_code) {
+      await SubscriptionModel.updateOne(
+        { subscriptionCode: data.subscription_code },
+        { $set: { cancelAtPeriodEnd: true, cancelledAt: new Date() } }
+      );
+    }
   } catch (error) {
     console.error("Error in handleSubscriptionDisable:", error);
     return;
@@ -166,8 +173,10 @@ async function handleSubscriptionCreate(data) {
     if (subscription) {
       subscription.subscriptionCode = data.subscription_code;
       subscription.paystackSubscriptionId = data.plan.plan_code;
-      subscription.paystackEmailToken = data.email_token | "";
-      subscription.status = data.status || "active";
+      // was `data.email_token | ""` (bitwise OR => 0), so the token needed
+      // to cancel a subscription was never stored (#6)
+      subscription.paystackEmailToken = data.email_token || "";
+      subscription.status = "active";
       subscription.nextPaymentDate = data.next_payment_date
         ? new Date(data.next_payment_date)
         : null;
@@ -250,19 +259,48 @@ async function handleGiftSubscription(data, sender, metadata) {
     //   expiresAt.setFullYear(expiresAt.getFullYear() + 1);
     // }
 
-    // Save coupon
-    await CouponModel.create({
+    // Idempotency: one coupon per payment reference
+    if (reference && (await CouponModel.findOne({ reference }))) {
+      return;
+    }
+
+    // Apply the coupon balance that was reserved at checkout
+    const couponBalanceUsed = Number(metadata.couponBalanceUsed || 0);
+    if (couponBalanceUsed > 0) {
+      await CouponBalanceModel.updateOne(
+        { userId: sender._id },
+        { $inc: { balance: -couponBalanceUsed } }
+      );
+    }
+
+    // Save coupon. `amount` is the full gift value (used for refunds), not
+    // the discounted amount actually charged.
+    const coupon = await CouponModel.create({
       code: couponCode,
       planId: paystackSubscriptionCode,
       giftedByUserId: sender._id,
-      recipientEmail: recipientEmail || null,
+      recipientEmail: recipientEmail ? String(recipientEmail).toLowerCase().trim() : null,
       recipientName: recipientName || null,
+      recipientUserId: receiver?._id,
       phoneNumber: phoneNumber || "",
-      amount: metadata.amount / 100,
+      giftMessage: giftMessage || "",
+      duration: duration === "yearly" ? "yearly" : "monthly",
+      amount: Number(metadata.fullAmount || metadata.amount) / 100,
+      couponBalanceUsed,
       expiresAt,
       used: false,
       reference,
     });
+
+    // Existing MutaFit users also get it in-app
+    if (receiver) {
+      await notifyUser(receiver._id, {
+        title: "You've received a gift 🎁",
+        body: `${sender.firstName || "A friend"} gifted you MutaFit Premium. Tap to redeem code ${couponCode}.`,
+        type: "gift",
+        data: { couponCode, couponId: String(coupon._id) },
+      });
+    }
 
     /* ==========================
             📧 EMAIL DELIVERY
@@ -505,6 +543,7 @@ async function handleNormalSubscription(data) {
         paystackSubscriptionId: metadata.paystackSubscriptionCode || null,
         startDate: new Date(data.paid_at),
         coachId: metadata.coachId,
+        coaches: metadata.coachId ? [{ coach: metadata.coachId }] : [],
         categoryId: metadata.categoryId,
         planId: metadata.planId,
         lastPaymentAt: new Date(data.paid_at),
@@ -525,7 +564,15 @@ async function handleNormalSubscription(data) {
       subscription.paystackSubscriptionId =
         metadata.paystackSubscriptionCode || null;
       subscription.startDate = new Date(data.paid_at);
-      subscription.coachId = metadata.coachId;
+      if (metadata.coachId) {
+        subscription.coachId = metadata.coachId;
+        if (!(subscription.coaches || []).some((c) => String(c.coach) === String(metadata.coachId))) {
+          subscription.coaches.push({ coach: metadata.coachId });
+        }
+      }
+      subscription.cancelAtPeriodEnd = false;
+      subscription.currentPeriodEnd = generateNextPaymentDate(metadata.duration || "");
+      subscription.nextPaymentDate = subscription.currentPeriodEnd;
       subscription.categoryId = metadata.categoryId;
       subscription.planId = metadata.planId;
       subscription.amount = metadata.amount;
@@ -592,6 +639,7 @@ function generateNextPaymentDate(duration, startDate = new Date()) {
 
 async function ensureChatRoom(userId, coachId) {
   try {
+    if (!coachId) return null;
     // Convert to ObjectId for consistency
     const userObjectId =
       typeof userId === "string" ? new mongoose.Types.ObjectId(userId) : userId;
@@ -694,6 +742,7 @@ async function ensureChatRoom(userId, coachId) {
 }
 
 module.exports = {
+  handleGiftSubscription,
   handleChargeSuccess,
   handlePaymentFailed,
   handleSubscriptionDisable,

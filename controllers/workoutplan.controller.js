@@ -154,6 +154,20 @@ class WorkoutplanController extends BaseController{
         }
         return BaseController.sendSuccessResponse(res, getCoachRecommendWorkoutplan.data)
     }
+    async coachWorkoutplans(req, res){
+        const result = await new WorkoutplanService().coachWorkoutplans(req)
+        if(!result.success){
+            return BaseController.sendFailedResponse(res, result.data)
+        }
+        return BaseController.sendSuccessResponse(res, result.data)
+    }
+    async assignWorkoutplan(req, res){
+        const result = await new WorkoutplanService().assignWorkoutplan(req)
+        if(!result.success){
+            return BaseController.sendFailedResponse(res, result.data)
+        }
+        return BaseController.sendSuccessResponse(res, result.data)
+    }
 }
 
 module.exports = WorkoutplanController
