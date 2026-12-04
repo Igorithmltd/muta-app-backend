@@ -12,7 +12,7 @@ const corsOptions = {
     ? (origin, cb) => cb(null, !origin || allowed.includes(origin))
     : '*',
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'x-refresh-token'],
   credentials: true,
   exposedHeaders: ['Authorization', 'refresh_token'],
 };

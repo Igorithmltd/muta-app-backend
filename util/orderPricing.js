@@ -11,10 +11,22 @@ const round2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 
 function unitPrice(item) {
   const product = item.product || {};
+  const itemVar = item.variation || {};
+
   const variation = (product.variations || []).find(
-    (v) => v.color === item.color && v.size === item.size
+    (v) =>
+      (itemVar._id && String(v._id) === String(itemVar._id)) ||
+      (v.color === (itemVar.color ?? item.color) &&
+       v.size === (itemVar.size ?? item.size))
   );
-  return variation && variation.price ? variation.price : product.price;
+
+  return (
+    variation?.price ??
+    itemVar.price ??
+    item.price ??
+    product.price
+  );
+  // return variation && variation.price ? variation.price : product.price;
 }
 
 function calculateDelivery(items) {
