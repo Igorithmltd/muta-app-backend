@@ -1,4 +1,5 @@
 const AdminService = require("../services/admin.service");
+const CoachAdminService = require("../services/coach-admin.service");
 const OrderService = require("../services/order.service");
 const ChatService = require("../services/chat.service");
 const BaseController = require("./base");
@@ -40,11 +41,18 @@ AdminController.deleteUser = handle((req) => admin().deleteUser(req));
 // dashboard
 AdminController.dashboardStats = handle(() => admin().dashboardStats());
 
-// coaches
-AdminController.listCoachApplications = handle((req) => admin().listCoachApplications(req));
-AdminController.approveCoach = handle((req) => admin().setCoachVerification(req, "approve"));
-AdminController.rejectCoach = handle((req) => admin().setCoachVerification(req, "reject"));
-AdminController.revokeCoach = handle((req) => admin().setCoachVerification(req, "revoke"));
+// coaches (accounts)
+const coaches = () => new CoachAdminService();
+AdminController.listCoaches = handle((req) => coaches().listCoaches(req));
+AdminController.getCoach = handle((req) => coaches().getCoach(req));
+AdminController.revokeCoachBadge = handle((req) => coaches().revokeBadge(req));
+AdminController.restoreCoachBadge = handle((req) => coaches().restoreBadge(req));
+
+// coach verification requests
+AdminController.listVerificationRequests = handle((req) => coaches().listVerificationRequests(req));
+AdminController.getVerificationRequest = handle((req) => coaches().getVerificationRequest(req));
+AdminController.approveVerificationRequest = handle((req) => coaches().approveRequest(req));
+AdminController.rejectVerificationRequest = handle((req) => coaches().rejectRequest(req));
 
 // orders
 AdminController.listOrders = handle((req) => new OrderService().getAllOrders(req));

@@ -981,8 +981,15 @@ class UserService extends BaseService {
         const coachVerificationStatus =
           await VerificationApplicationModel.findOne({ userId });
 
-        if (coachVerificationStatus) {
-          userDetails.isVerifiedCoach = coachVerificationStatus.status;
+        // isVerifiedCoach stays a boolean; the request status is separate.
+        userDetails.verificationStatus = coachVerificationStatus?.status || "not_submitted";
+        userDetails.isVerifiedCoach =
+          coachVerificationStatus?.status === "approved" && userDetails.isVerifiedCoach === true;
+        if (coachVerificationStatus?.status === "rejected") {
+          userDetails.verificationRejectReason = coachVerificationStatus.rejectReason || null;
+        }
+        if (coachVerificationStatus?.status === "revoked") {
+          userDetails.verificationRevokeReason = coachVerificationStatus.revokeReason || null;
         }
       }
 
@@ -2084,25 +2091,42 @@ class UserService extends BaseService {
         });
       }
 
-      const verificationApplicationExists =
-        await VerificationApplicationModel.findOne({ userId });
+      const existing = await VerificationApplicationModel.findOne({ userId }).sort({ updatedAt: -1 });
 
-      if (verificationApplicationExists) {
+      if (existing?.status === "pending") {
         return BaseService.sendFailedResponse({
-          error: "Application in process. Please reach out to the admin",
-        });
+          error: "Your verification request is already being reviewed.",
+        }, 409);
+      }
+      if (existing?.status === "approved") {
+        return BaseService.sendFailedResponse({ error: "You are already verified." }, 409);
       }
 
-      const coachVerificationData = {
-        status: "pending",
-        governmentIssuedId: post.governmentIssuedId,
-        coachCertificate: post.coachCertificate,
-        submittedAt: new Date(),
-        userId: userId,
-        // reviewedAt: null,
-      };
-
-      await VerificationApplicationModel.create(coachVerificationData);
+      const now = new Date();
+      if (existing) {
+        // Rejected or revoked coaches can apply again with new documents.
+        existing.status = "pending";
+        existing.governmentIssuedId = post.governmentIssuedId;
+        existing.coachCertificate = post.coachCertificate;
+        existing.submittedAt = now;
+        existing.reviewedAt = undefined;
+        existing.reviewedBy = undefined;
+        existing.submissionCount = (existing.submissionCount || 1) + 1;
+        existing.history = existing.history || [];
+        existing.history.push({ action: "resubmitted", status: "pending", by: userId, at: now });
+        await existing.save();
+      } else {
+        await VerificationApplicationModel.create({
+          status: "pending",
+          governmentIssuedId: post.governmentIssuedId,
+          coachCertificate: post.coachCertificate,
+          submittedAt: now,
+          userId: userId,
+          submissionCount: 1,
+          history: [{ action: "submitted", status: "pending", by: userId, at: now }],
+        });
+      }
+      await UserModel.updateOne({ _id: userId }, { $set: { isVerifiedCoach: false } });
 
       return BaseService.sendSuccessResponse({
         message: "Coach verification application submitted successfully",
@@ -2324,13 +2348,18 @@ class UserService extends BaseService {
       });
     }
   }
+  // Legacy routes (/users/coach-verification-approve|reject/:userId).
+  // Same rules as /admin/coach-verifications/:id/approve|reject.
   async approveCoach(req, res) {
-    const AdminService = require("./admin.service");
-    return new AdminService().setCoachVerification(req, "approve");
+    const CoachAdminService = require("./coach-admin.service");
+    return new CoachAdminService().changeByUserId(req, "approve");
   }
   async rejectCoach(req, res) {
-    const AdminService = require("./admin.service");
-    return new AdminService().setCoachVerification(req, "reject");
+    const CoachAdminService = require("./coach-admin.service");
+    const reason =
+      (typeof req.body?.reason === "string" && req.body.reason.trim()) ||
+      "Your documents did not meet our verification requirements";
+    return new CoachAdminService().changeByUserId({ ...req, body: { ...(req.body || {}), reason } }, "reject");
   }
   // async changePassword(req) {
   //   try {
@@ -2387,27 +2416,20 @@ class UserService extends BaseService {
       const limit = parseInt(req.query.limit, 10) || 10;
       const skip = (page - 1) * limit;
 
-      const verifiedCoaches = await VerificationApplicationModel.find({
-        status: "approved",
-      })
-        .populate({
-          path: "userId",
-          match: { userType: "coach", isVerifiedCoach: { $ne: false } },
-          select: "-password -otp -otpExpiresAt",
-        })
-        .sort({ reviewedAt: -1, submittedAt: -1, createdAt: -1 })
-        .skip(skip)
-        .limit(limit)
-        .lean();
-
-      // return only the user objects
-      const coaches = verifiedCoaches
-        .filter((app) => app.userId)
-        .map((app) => app.userId);
-
-      const total = await VerificationApplicationModel.countDocuments({
+      // Only coaches whose request is approved AND whose badge is still on.
+      const approvedIds = await VerificationApplicationModel.distinct("userId", {
         status: "approved",
       });
+      const filter = { _id: { $in: approvedIds }, userType: "coach", isVerifiedCoach: true };
+      const [coaches, total] = await Promise.all([
+        UserModel.find(filter)
+          .select("-password -otp -otpExpiresAt -emailToken -otpPhoneNumber -twoFactorOtp -twoFactorOtpExpiresAt")
+          .sort({ firstName: 1, lastName: 1 })
+          .skip(skip)
+          .limit(limit)
+          .lean(),
+        UserModel.countDocuments(filter),
+      ]);
 
       return BaseService.sendSuccessResponse({
         message: "Verified coaches retrieved successfully",

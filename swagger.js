@@ -18,6 +18,45 @@ const swaggerOptions = {
       },
     ],
     components: {
+      // Referenced by older route docs; kept loose so Swagger UI resolves them.
+      schemas: {
+        User: {
+          type: "object",
+          properties: {
+            _id: { type: "string" },
+            firstName: { type: "string" },
+            lastName: { type: "string" },
+            email: { type: "string" },
+            userType: { type: "string", enum: ["user", "coach", "admin"] },
+            isVerifiedCoach: { type: "boolean" },
+            specialty: { type: "array", items: { type: "string" } },
+          },
+        },
+        Plan: {
+          type: "object",
+          properties: { _id: { type: "string" }, title: { type: "string" }, categories: { type: "array", items: { type: "object" } } },
+        },
+        Product: {
+          type: "object",
+          properties: {
+            _id: { type: "string" },
+            title: { type: "string" },
+            price: { type: "number" },
+            images: { type: "array", items: { type: "object" } },
+          },
+        },
+        Message: {
+          type: "object",
+          properties: {
+            _id: { type: "string" },
+            roomId: { type: "string" },
+            senderId: { type: "string" },
+            message: { type: "string" },
+            isFlagged: { type: "boolean" },
+            createdAt: { type: "string", format: "date-time" },
+          },
+        },
+      },
       securitySchemes: {
         bearerAuth: {
           type: "http",
