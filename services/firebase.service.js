@@ -17,6 +17,14 @@ const sendPushNotification = async ({ deviceToken, topic, title=null, body=null,
       if (!deviceToken && !topic) {
         throw new Error("Either deviceToken or topic must be provided");
       }
+      // Respect the user's "Allow Push Notifications" switch (calls excepted).
+      if (deviceToken && !["call", "scheduledCall"].includes(notificationType)) {
+        const owner = await UserModel.findOne({ deviceToken })
+          .select("pushNotificationsEnabled")
+          .lean()
+          .catch(() => null);
+        if (owner && owner.pushNotificationsEnabled === false) return null;
+      }
       const stringifiedData = {};
       Object.entries(data).forEach(([key, value]) => {
         stringifiedData[key] =

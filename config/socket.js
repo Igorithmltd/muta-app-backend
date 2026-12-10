@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const { Server } = require("socket.io");
 const jwt = require("jsonwebtoken");
 const ChatRoomModel = require("../models/chatModel");
@@ -138,9 +139,12 @@ function setupSocket(httpServer) {
 
     // =================== SEND MESSAGE ===================
     socket.on("sendMessage", async (data) => {
-      const messageId = data?.message.id;
+      const messageId = data?.message?.id;
       const roomId = data?.roomId || null;
-      const message = await MessageModel.findById(messageId);
+      if (!messageId || !mongoose.isValidObjectId(messageId) || !roomId) {
+        return socket.emit("error", { message: "Invalid message" });
+      }
+      const message = await MessageModel.findById(messageId).catch(() => null);
       if (!message) {
         return socket.emit("error", {
           message: "Could not mark messages as read",
@@ -156,7 +160,13 @@ function setupSocket(httpServer) {
         message.readBy = [userId];
 
         await message.save();
-        const room = await ChatRoomModel.findById(roomId).populate("participants");
+
+        // Deliver to the room FIRST. Before, the push-notification code below
+        // ran first and threw for any sender without an image
+        // (sender.image.imageUrl), so the message was never broadcast.
+        socket.to(roomId).emit("receiveMessage", data);
+
+        const room = await ChatRoomModel.findById(roomId).populate("participants", "firstName image deviceToken");
         if(room !== null) {
           if(room.type === "private") {
             // Send push notification to receiver
@@ -172,9 +182,9 @@ function setupSocket(httpServer) {
 
             const receiverData = {
               senderId: userId.toString(),
-              senderName: user.firstName,
+              senderName: user?.firstName || "",
               roomId: roomId.toString(),
-              senderImage: user.image.imageUrl,
+              senderImage: user?.image?.imageUrl || "",
               message: message,
               // notificationType: "chat",
             };
@@ -184,7 +194,7 @@ function setupSocket(httpServer) {
               notificationType: "chat"
             }
 
-            sendPushNotification({
+            if (receiver?.deviceToken) sendPushNotification({
               deviceToken: receiver.deviceToken,
               title: "Incoming Chat Message",
               body: `You have a new message`,
@@ -200,12 +210,12 @@ function setupSocket(httpServer) {
               (participantId) => participantId._id.toString() !== userId.toString()
             );
 
-            receivers.forEach((receiver) => {
+            receivers.filter((r) => r?.deviceToken).forEach((receiver) => {
               const receiverData = {
                 senderId: userId.toString(),
-                senderName: sender.firstName,
+                senderName: sender?.firstName || "",
                 roomId: roomId.toString(),
-                senderImage: sender.image.imageUrl,
+                senderImage: sender?.image?.imageUrl || "",
                 message: message,
                 // notificationType: "chat",
               };
@@ -218,7 +228,7 @@ function setupSocket(httpServer) {
               sendPushNotification({
                 deviceToken: receiver.deviceToken,
                 title: "New Forum message",
-                body: `${sender.firstName} sent a message in the forum`,
+                body: `${sender?.firstName || "Someone"} sent a message in the forum`,
                 data: notificationData,
                 notificationType: "forum",
               });
@@ -227,7 +237,6 @@ function setupSocket(httpServer) {
 
         }
 
-        socket.to(roomId).emit("receiveMessage", data);
       } catch (error) {
         console.error("Error sending message:", error);
       }

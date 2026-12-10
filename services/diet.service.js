@@ -611,9 +611,12 @@ class DietServicee extends BaseService {
       });
     }
   }
-  async activeDiets() {
+  async activeDiets(req) {
     try {
+      // Was not filtered by user: every user's in-progress diets came back,
+      // so a diet you stopped still showed as active ("it's back on").
       const activeDiets = await DietActionModel.find({
+        userId: req.user.id,
         status: "in-progress",
       })
         .populate({ path: "dietId", populate: { path: "category" } })
@@ -626,12 +629,13 @@ class DietServicee extends BaseService {
   
       const enrichedDiets = await Promise.all(
         activeDiets.map(async (diet) => {
+          // count people on the diet (was counted by the action's own id)
           const usersOnDietCount = await DietActionModel.countDocuments({
-            dietId: diet._id,
+            dietId: diet.dietId?._id || diet.dietId,
           });
   
           const numberOfRatings =
-            diet.totalRatings || (diet.ratings ? diet.ratings.length : 0);
+            diet.dietId?.totalRatings || (diet.dietId?.ratings ? diet.dietId.ratings.length : 0);
   
           // 🧮 Calculate daysPassed
           const startDate = new Date(diet.startDate);
@@ -870,6 +874,7 @@ class DietServicee extends BaseService {
 
       // Get plans that are either marked as completed OR have expired
       const completedPlans = await DietActionModel.find({
+         userId, // was every user's completed plans
          status: "completed"})
          .populate("dietId");
 

@@ -136,6 +136,9 @@ const UserSchema = new mongoose.Schema(
     },
     specialty: [String],
     yearsOfExperience: { type: Number, default: 0 },
+    // Profile › Notifications › "Allow Push Notifications". When false, only
+    // call notifications are pushed.
+    pushNotificationsEnabled: { type: Boolean, default: true },
     dailyStreak: { type: Number, default: 0 },
     lastDailyStreakDate: { type: Date },
     weeklyStreak: { type: Number, default: 0 },

@@ -8,6 +8,31 @@ const validateData = require("../util/validate");
 const BaseService = require("./base");
 const { sendPushNotification } = require("./firebase.service");
 
+const { dayKey, effectiveDailyStreak, applyDailyCompletion } = require("../util/streak");
+
+/**
+ * Daily challenges can run for several days; the user's tasks start fresh
+ * each day. Returns true when the action was reset.
+ */
+function refreshDailyAction(challengeAction, challenge) {
+  if (!challengeAction || challenge?.type !== "daily") return false;
+  const today = dayKey();
+  if (challengeAction.day === today) return false;
+  if (!challengeAction.day && dayKey(challengeAction.createdAt || new Date()) === today) {
+    challengeAction.day = today;
+    return true;
+  }
+  challengeAction.day = today;
+  challengeAction.status = "in-progress";
+  challengeAction.tasks = (challenge.tasks || []).map((t) => ({
+    _id: t._id,
+    buttonLabel: t.buttonLabel,
+    title: t.title,
+    status: "in-progress",
+  }));
+  return true;
+}
+
 class ChallengeService extends BaseService {
   async createChallenge(req) {
     try {
@@ -253,6 +278,7 @@ class ChallengeService extends BaseService {
       challengeId: post.challengeId,
     });
     if (joinedChallenge) {
+      if (refreshDailyAction(joinedChallenge, challenge)) await joinedChallenge.save();
       return BaseService.sendSuccessResponse({
         message: "You have already joined this challenge",
         challenge: joinedChallenge,
@@ -263,6 +289,7 @@ class ChallengeService extends BaseService {
       userId,
       challengeId: post.challengeId,
       tasks: challenge.tasks,
+      ...(challenge.type === "daily" && { day: dayKey() }),
     });
 
     (await newUserChallenge.save()).populate("challengeId");
@@ -308,6 +335,7 @@ class ChallengeService extends BaseService {
         error: "You have not joined this challenge",
       });
     }
+    refreshDailyAction(challengeAction, challenge);
 
     // Find the task to mark
     const challengeTask = challengeAction.tasks.find(
@@ -355,25 +383,11 @@ class ChallengeService extends BaseService {
     }
 
     const challengeStart = new Date(challenge.startDate);
-    const challengeDateStr = challengeStart.toDateString();
 
-    if (challenge.type === "daily") {
-      const missedTask = challengeAction.tasks.some(
-        (task) => task.status !== "completed"
-      );
-
-      if (missedTask) {
-        user.dailyStreak = 0;
-        user.lastDailyStreakDate = null;
-      } else {
-        if (
-          !user.lastDailyStreakDate ||
-          new Date(user.lastDailyStreakDate).toDateString() !== challengeDateStr
-        ) {
-          user.dailyStreak = (user.dailyStreak || 0) + 1;
-          user.lastDailyStreakDate = challengeStart;
-        }
-      }
+    // Daily streak: counted once per day when ALL of today's tasks are done.
+    // (Completing one task used to reset the streak to 0.)
+    if (challenge.type === "daily" && allTasksCompleted) {
+      applyDailyCompletion(user);
     }
 
     if (challenge.type === "weekly") {
@@ -403,6 +417,9 @@ class ChallengeService extends BaseService {
 
     return BaseService.sendSuccessResponse({
       message: "Task marked as completed",
+      challengeCompleted: allTasksCompleted,
+      dailyStreak: effectiveDailyStreak(user),
+      weeklyStreak: user.weeklyStreak || 0,
     });
   }
   async getChallengeAction(req) {
@@ -421,6 +438,9 @@ class ChallengeService extends BaseService {
           error: "Challenge action not found",
         });
       }
+      if (refreshDailyAction(challengeAction, challengeAction.challengeId)) {
+        await challengeAction.save();
+      }
 
       // Fetch the user to get streak counts
       const user = await UserModel.findById(userId);
@@ -434,7 +454,7 @@ class ChallengeService extends BaseService {
       // Prepare response with streak info added
       const responseData = {
         challengeAction,
-        dailyStreak: user.dailyStreak || 0,
+        dailyStreak: effectiveDailyStreak(user),
         weeklyStreak: user.weeklyStreak || 0,
       };
 
@@ -473,7 +493,7 @@ class ChallengeService extends BaseService {
       return BaseService.sendSuccessResponse({
         message: {
           dailyChallenge: dailyChallenge || {},
-          dailyStreak: user.dailyStreak || 0,
+          dailyStreak: effectiveDailyStreak(user),
           weeklyStreak: user.weeklyStreak || 0,
         },
       });
@@ -518,7 +538,7 @@ class ChallengeService extends BaseService {
       return BaseService.sendSuccessResponse({
         message: {
           weeklyChallenge: weeklyChallenge || {},
-          dailyStreak: user.dailyStreak || 0,
+          dailyStreak: effectiveDailyStreak(user),
           weeklyStreak: user.weeklyStreak || 0,
         },
       });

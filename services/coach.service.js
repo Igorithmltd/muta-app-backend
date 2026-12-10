@@ -1,6 +1,7 @@
 const mongoose = require("mongoose");
 const BaseService = require("./base");
 const UserModel = require("../models/user.model");
+const { activeAccessFilter } = require("../util/subscriptionAccess");
 const SubscriptionModel = require("../models/subscription.model");
 const ChatRoomModel = require("../models/chatModel");
 const { getLastActivityMap } = require("../util/activity");
@@ -11,11 +12,9 @@ const COACH_FIELDS = "firstName lastName email image specialty yearsOfExperience
 
 async function activeSubscriptionFor(userId) {
   const now = new Date();
-  return SubscriptionModel.findOne({
-    user: userId,
-    status: "active",
-    $or: [{ currentPeriodEnd: { $gt: now } }, { currentPeriodEnd: { $exists: false } }],
-  }).sort({ createdAt: -1 });
+  return SubscriptionModel.findOne({ user: userId, ...activeAccessFilter(now) }).sort({
+    createdAt: -1,
+  });
 }
 
 async function ensurePrivateChat(userId, coachId) {

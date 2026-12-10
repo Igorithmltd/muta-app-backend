@@ -15,6 +15,7 @@ const VerificationApplicationModel = require("../models/verification-application
 const InactivityAlertModel = require("../models/inactivity-alert.model");
 const ChatRoomModel = require("../models/chatModel");
 const CartModel = require("../models/cart.model");
+const MessageModel = require("../models/message.model");
 const paystackAxios = require("../services/paystack.client.service");
 
 /**
@@ -68,7 +69,14 @@ async function deleteUserCascade(userId) {
     // Remove the user from coaches' client lists and from the forum
     SubscriptionModel.updateMany({}, { $pull: { coaches: { coach: user._id } } }),
     ChatRoomModel.updateMany({ type: "group" }, { $pull: { participants: user._id } }),
+    // Their forum/chat messages go too (an author-less message broke the forum)
+    MessageModel.updateMany(
+      { senderId: user._id },
+      { $set: { isDeleted: true, deletedAt: new Date(), message: "" } }
+    ),
   ]);
+  // Private chat rooms with only them left are removed
+  await ChatRoomModel.deleteMany({ type: "private", participants: user._id });
 
   await UserModel.deleteOne({ _id: userId });
   return true;

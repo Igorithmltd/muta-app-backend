@@ -1,3 +1,4 @@
+const { effectiveDailyStreak } = require("../util/streak");
 const BaseService = require("./base");
 const UserModel = require("../models/user.model");
 const WaterEntryModel = require("../models/water-entry.model");
@@ -124,13 +125,14 @@ class InsightsService extends BaseService {
         priority: workedOutToday ? 6 : 1,
       });
 
+      const streak = effectiveDailyStreak(user);
       insights.push({
         key: "streak",
         title: "Daily streak",
-        value: `${user.dailyStreak || 0} day${user.dailyStreak === 1 ? "" : "s"}`,
-        status: (user.dailyStreak || 0) > 0 ? "good" : "attention",
+        value: `${streak} day${streak === 1 ? "" : "s"}`,
+        status: streak > 0 ? "good" : "attention",
         message:
-          (user.dailyStreak || 0) > 0
+          streak > 0
             ? "Complete today's challenge to keep your streak alive."
             : "Complete today's challenge to start a streak.",
         action: { type: "daily_challenge", label: "Today's challenge" },

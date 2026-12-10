@@ -4,6 +4,7 @@ const UserModel = require("../models/user.model");
 // const connectRedis = require("../util/cache");
 const validateData = require("../util/validate");
 const BaseService = require("./base");
+const { activeAccessFilter } = require("../util/subscriptionAccess");
 const axios = require("axios");
 const paystackAxios = require("./paystack.client.service");
 const { generateReference } = require("../util/constants");
@@ -424,10 +425,10 @@ class PaystackService extends BaseService {
     }
 
 
+    // `endDate` doesn't exist on the model, so this never matched.
     const dbSub = await SubscriptionModel.findOne({
       user: user._id,
-      status: "active",
-      endDate: { $gt: new Date() },
+      ...activeAccessFilter(),
     });
     
 

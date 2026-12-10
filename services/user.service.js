@@ -1,6 +1,7 @@
 const { OAuth2Client } = require("google-auth-library");
 const sendEmail = require("../util/emailService");
 const BaseService = require("./base");
+const { activeAccessFilter } = require("../util/subscriptionAccess");
 const UserModel = require("../models/user.model");
 const { empty } = require("../util");
 const jwt = require("jsonwebtoken");
@@ -1751,6 +1752,12 @@ class UserService extends BaseService {
         "location",
         "yearsOfExperience",
         "reminders",
+        // weight/height were missing from the whitelist, so editing them in
+        // the profile silently did nothing (tester: "BMI weight still shows same")
+        "weight",
+        "height",
+        "phoneNumber",
+        "pushNotificationsEnabled",
       ];
       const update = {};
       for (const key of allowed) {
@@ -2116,15 +2123,22 @@ class UserService extends BaseService {
         existing.history.push({ action: "resubmitted", status: "pending", by: userId, at: now });
         await existing.save();
       } else {
-        await VerificationApplicationModel.create({
-          status: "pending",
-          governmentIssuedId: post.governmentIssuedId,
-          coachCertificate: post.coachCertificate,
-          submittedAt: now,
-          userId: userId,
-          submissionCount: 1,
-          history: [{ action: "submitted", status: "pending", by: userId, at: now }],
-        });
+        // Upsert so a double-tap can't create two requests for one coach.
+        await VerificationApplicationModel.findOneAndUpdate(
+          { userId },
+          {
+            $setOnInsert: {
+              status: "pending",
+              governmentIssuedId: post.governmentIssuedId,
+              coachCertificate: post.coachCertificate,
+              submittedAt: now,
+              userId: userId,
+              submissionCount: 1,
+              history: [{ action: "submitted", status: "pending", by: userId, at: now }],
+            },
+          },
+          { upsert: true, new: true }
+        );
       }
       await UserModel.updateOne({ _id: userId }, { $set: { isVerifiedCoach: false } });
 
@@ -2319,13 +2333,19 @@ class UserService extends BaseService {
     // Verification Requests page and ?status=approved for Approved Coaches.
     try {
       const { status } = req.query;
-      const filter = status && status !== "all" ? { status } : {};
+      const CoachAdminService = require("./coach-admin.service");
+      const latestIds = await new CoachAdminService().latestRequestIds();
+      const filter = {
+        _id: { $in: latestIds },
+        ...(status && status !== "all" ? { status } : {}),
+      };
 
       const [coaches, counts] = await Promise.all([
         VerificationApplicationModel.find(filter)
           .sort({ submittedAt: -1 })
           .populate("userId", "-password -otp -otpExpiresAt -emailToken"),
         VerificationApplicationModel.aggregate([
+          { $match: { _id: { $in: latestIds } } },
           { $group: { _id: "$status", count: { $sum: 1 } } },
         ]),
       ]);
@@ -2737,14 +2757,7 @@ class UserService extends BaseService {
         return BaseService.sendFailedResponse({ error: "User not found" });
       }
 
-      const filter = {
-        user: userId,
-        status: "active",
-        $or: [
-          { currentPeriodEnd: { $gt: new Date() } },
-          { currentPeriodEnd: { $exists: false } },
-        ],
-      };
+      const filter = { user: userId, ...activeAccessFilter() };
 
       let subscription = await SubscriptionModel.findOne(filter)
         .sort({ createdAt: -1 })
@@ -4635,13 +4648,19 @@ class UserService extends BaseService {
       /* ------------------------------------
        * 7️⃣ Summary
        * ----------------------------------*/
-      const nonNullBuckets = buckets.filter((b) => b.bmi !== null);
-
-      const previous = nonNullBuckets.length ? nonNullBuckets[0].bmi : null;
-
-      const current = nonNullBuckets.length
-        ? nonNullBuckets[nonNullBuckets.length - 1].bmi
-        : null;
+      // Current = BMI from the latest weight entry; previous = from the entry
+      // before it (same rule as the weight card, #9). Before, "previous" was
+      // the first day of the range, so after logging a new weight the two
+      // often showed the same number.
+      const bmiOf = (w) => {
+        const kg = w.unit === "lbs" ? Number(w.value) * 0.453592 : Number(w.value);
+        return kg / (heightInMeters * heightInMeters);
+      };
+      const entries = [...user.weights]
+        .filter((w) => w && w.value != null && w.recordedAt)
+        .sort((a, b) => new Date(a.recordedAt) - new Date(b.recordedAt));
+      const current = entries.length ? bmiOf(entries[entries.length - 1]) : null;
+      const previous = entries.length > 1 ? bmiOf(entries[entries.length - 2]) : null;
 
       let growth = null;
       let trend = "stable";
@@ -4992,10 +5011,11 @@ class UserService extends BaseService {
        * 5. CURRENT ACTIVE SUBSCRIPTION
        * ---------------------------------------------------------
        */
+      // Same rule as /get-subscription-status: an ended period is not active
+      // (this said "active" for expired users).
       const activeSubscription = await SubscriptionModel.findOne({
         user: userId,
-        status: "active",
-        currentPeriodEnd: { $exists: true },
+        ...activeAccessFilter(),
       })
         .populate("planId")
         .sort({ currentPeriodEnd: -1 })
@@ -5044,7 +5064,8 @@ class UserService extends BaseService {
       return BaseService.sendSuccessResponse({message: responseObject})
     } catch (error) {
       console.error("getSubscriptionStats error:", error);
-      throw error;
+      // was `throw error`: the request then never answered
+      return BaseService.sendFailedResponse({ error: this.server_error_message });
     }
   };
 

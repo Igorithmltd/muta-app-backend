@@ -313,7 +313,7 @@ router.put("/coaches/:coachId/restore-badge", adminAuth, C.restoreCoachBadge);
  *   get:
  *     summary: Coach verification requests
  *     description: >
- *       The review queue. Pending requests are oldest first; the other statuses newest first.
+ *       The review queue (latest request per coach). Pending requests are oldest first; the other statuses newest first.
  *       Response includes counts per status for the tabs.
  *     tags: [Admin - Coach verification]
  *     security: [{ bearerAuth: [] }]
@@ -371,8 +371,8 @@ router.put("/coaches/:coachId/restore-badge", adminAuth, C.restoreCoachBadge);
  *
  * /admin/coach-verifications/{id}/approve:
  *   put:
- *     summary: Approve a pending request
- *     description: Sets the coach's badge on and notifies them (in-app, push, email). Only pending requests.
+ *     summary: Approve a pending or rejected request
+ *     description: Sets the coach's badge on and notifies them (in-app, push, email). Works on pending and rejected requests.
  *     tags: [Admin - Coach verification]
  *     security: [{ bearerAuth: [] }]
  *     parameters:
@@ -380,7 +380,7 @@ router.put("/coaches/:coachId/restore-badge", adminAuth, C.restoreCoachBadge);
  *     responses:
  *       200: { description: Approved; returns the updated request }
  *       404: { description: Request or coach not found }
- *       409: { description: Request is not pending (already handled by another admin, or revoked — use restore-badge) }
+ *       409: { description: Already approved (e.g. by another admin), or revoked — use restore-badge }
  *
  * /admin/coach-verifications/{id}/reject:
  *   put:

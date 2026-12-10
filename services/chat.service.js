@@ -7,6 +7,17 @@ const mongoose = require("mongoose");
 const UserModel = require("../models/user.model");
 const { notifyUser } = require("../util/notify");
 
+// Fields the apps need to show a message author. The mobile app requires
+// status, isVerified, isRegistrationComplete and userType when it parses a
+// user: getUnreadMessages/searchMessage only sent name/email/image, so as soon
+// as the forum had an unread message the app failed to load it at all.
+// Never send password hashes or OTPs.
+const PUBLIC_USER_FIELDS =
+  "firstName lastName email phoneNumber image userType status isVerified isRegistrationComplete isVerifiedCoach specialty yearsOfExperience location focusArea fitnessLevel gender createdAt updatedAt";
+
+/** Messages whose author account was deleted have senderId = null; the app crashed on them. */
+const withAuthor = (messages) => messages.filter((m) => m.senderId);
+
 class ChatService extends BaseService {
   async createMessage(req) {
     const post = req.body;
@@ -58,9 +69,53 @@ class ChatService extends BaseService {
       }
     }
 
+    // The apps send their own socket event after this request; the admin web
+    // app doesn't, so its forum posts only appeared after a refresh. Push
+    // them to the room here, in the shape the mobile app parses.
+    if (req.user.userType === "admin") {
+      const admin = await UserModel.findById(userId).select("firstName lastName email image");
+      ChatService.emitToRoom(roomId, "receiveMessage", {
+        roomId: String(roomId),
+        type: "text",
+        message: ChatService.toAppMessage(newMessage, admin),
+      });
+    }
+
     return BaseService.sendSuccessResponse({
       message: newMessage,
     });
+  }
+
+  /** A message in the mobile app's ForumMessageEntity JSON shape. */
+  static toAppMessage(message, author) {
+    return {
+      id: String(message._id),
+      forumId: String(message.roomId),
+      content: message.message,
+      createdAt: new Date(message.createdAt || Date.now()).toISOString(),
+      author: {
+        id: String(author?._id || message.senderId),
+        firstName: author?.firstName || "MutaFit",
+        lastName: author?.lastName || "Admin",
+        email: author?.email || "",
+        image: author?.image?.imageUrl ? { imageUrl: author.image.imageUrl, publicId: author.image.publicId || "" } : null,
+        isVerified: true,
+        isRegistrationComplete: true,
+        userType: "user",
+        profileEntity: {
+          runtimeType: "userProfile",
+          gender: "nill",
+          age: "nil",
+          weight: null,
+          height: null,
+          fitnessGoal: [],
+          fitnessLevel: "beginner",
+        },
+      },
+      reactionsCount: 0,
+      isLiked: false,
+      messageStatus: "sent",
+    };
   }
   async createPrivateChat(req) {
     const post = req.body;
@@ -102,7 +157,8 @@ class ChatService extends BaseService {
       const userId = req.user.id;
   
       const chats = await ChatRoomModel.find({ participants: userId, type: 'private' }).populate(
-        "participants"
+        "participants",
+        PUBLIC_USER_FIELDS
       );
 
       return BaseService.sendSuccessResponse({ message: chats });
@@ -151,15 +207,15 @@ class ChatService extends BaseService {
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
-      .populate("senderId")
-      .populate("receiverId")
-      .populate("likes")
+      .populate("senderId", PUBLIC_USER_FIELDS)
+      .populate("receiverId", PUBLIC_USER_FIELDS)
+      .populate("likes", "_id firstName lastName image")
       .populate("readBy", "firstName lastName email image");
 
     const totalMessages = await MessageModel.countDocuments(filter);
     const totalPages = Math.ceil(totalMessages / limit);
 
-    const enrichedMessages = messages.map((msg) => {
+    const enrichedMessages = withAuthor(messages).map((msg) => {
       const msgObj = msg.toObject();
 
       msgObj.isLikedByMe = msg.likes.some(
@@ -186,7 +242,7 @@ class ChatService extends BaseService {
   async generalChat(req) {
     const generalChat = await ChatRoomModel.findOne({
       name: "general",
-    }).populate("participants");
+    }).populate("participants", PUBLIC_USER_FIELDS);
     if (!generalChat) {
       return BaseService.sendFailedResponse({
         error: "General chat room not found",
@@ -221,13 +277,13 @@ class ChatService extends BaseService {
 
       const messages = await MessageModel.find(filter)
         .sort({ createdAt: -1 })
-        .populate("senderId", "firstName lastName email image")
-        .populate("receiverId", "firstName lastName email image")
-        .populate("likes")
+        .populate("senderId", PUBLIC_USER_FIELDS)
+        .populate("receiverId", PUBLIC_USER_FIELDS)
+        .populate("likes", "_id firstName lastName image")
         .populate("readBy", "firstName lastName email image");
 
 
-      const enrichedMessages = messages.map((msg) => {
+      const enrichedMessages = withAuthor(messages).map((msg) => {
         const msgObj = msg.toObject();
 
         msgObj.isLikedByMe = msg.likes.some(
@@ -311,15 +367,15 @@ class ChatService extends BaseService {
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit)
-      .populate("senderId", "firstName lastName email image")
-      .populate("receiverId", "firstName lastName email image")
-      .populate("likes")
+      .populate("senderId", PUBLIC_USER_FIELDS)
+      .populate("receiverId", PUBLIC_USER_FIELDS)
+      .populate("likes", "_id firstName lastName image")
       .populate("readBy", "firstName lastName email image");
 
     const totalMessages = await MessageModel.countDocuments(filter);
     const totalPages = Math.ceil(totalMessages / limit);
 
-    const enrichedMessages = messages.map((msg) => {
+    const enrichedMessages = withAuthor(messages).map((msg) => {
       const msgObj = msg.toObject();
 
       msgObj.isLikedByMe = msg.likes.some(

@@ -60,7 +60,9 @@ const conflictMessage = (action, status) => {
   const labels = { pending: "still pending", approved: "already approved", rejected: "already rejected", revoked: "revoked" };
   switch (action) {
     case "approve":
-      return `This request is ${labels[status] || status} and cannot be approved. ${status === "revoked" ? "Use restore-badge to give the badge back." : ""}`.trim();
+      return status === "revoked"
+        ? "This coach's badge was revoked. Use restore-badge to give it back."
+        : `This request is ${labels[status] || status} and cannot be approved.`;
     case "reject":
       return `Only pending requests can be rejected. This request is ${labels[status] || status}.`;
     case "revoke":
@@ -74,7 +76,9 @@ const conflictMessage = (action, status) => {
 
 const ACTIONS = {
   approve: {
-    from: ["pending"],
+    // Rejected requests can be approved later (admin changed their mind,
+    // or the coach sent better documents by another channel).
+    from: ["pending", "rejected"],
     to: "approved",
     verified: true,
     historyAction: "approved",
@@ -262,7 +266,11 @@ class CoachAdminService extends BaseService {
     const [total, approvedIds, byStatus] = await Promise.all([
       UserModel.countDocuments({ userType: "coach" }),
       VerificationApplicationModel.distinct("userId", { status: "approved" }),
-      VerificationApplicationModel.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
+      VerificationApplicationModel.aggregate([
+        { $sort: { updatedAt: -1, _id: -1 } },
+        { $group: { _id: "$userId", status: { $first: "$status" } } },
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+      ]),
     ]);
     const verified = approvedIds.length
       ? await UserModel.countDocuments({ _id: { $in: approvedIds }, userType: "coach", isVerifiedCoach: true })
@@ -372,7 +380,10 @@ class CoachAdminService extends BaseService {
         return fail(`status must be one of: ${[...VERIFICATION_STATUSES, "all"].join(", ")}`);
       }
 
-      const filter = status === "all" ? {} : { status };
+      // Only the latest request per coach is listed, so a coach who applied
+      // twice (old double-submit data) can't sit in two lists at once.
+      const latestIds = await this.latestRequestIds();
+      const filter = { _id: { $in: latestIds }, ...(status === "all" ? {} : { status }) };
       const search = searchFilter(q.search);
       if (search) {
         const ids = await UserModel.distinct("_id", { userType: "coach", ...search });
@@ -394,7 +405,10 @@ class CoachAdminService extends BaseService {
           .populate("revokedBy", "firstName lastName email")
           .lean(),
         VerificationApplicationModel.countDocuments(filter),
-        VerificationApplicationModel.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
+        VerificationApplicationModel.aggregate([
+          { $match: { _id: { $in: latestIds } } },
+          { $group: { _id: "$status", count: { $sum: 1 } } },
+        ]),
       ]);
 
       const countMap = counts.reduce((acc, c) => ({ ...acc, [c._id]: c.count }), {});
@@ -413,6 +427,15 @@ class CoachAdminService extends BaseService {
       console.error("listVerificationRequests error:", error);
       return fail(this.server_error_message, 500);
     }
+  }
+
+  /** Id of the most recent request of every coach. */
+  async latestRequestIds() {
+    const rows = await VerificationApplicationModel.aggregate([
+      { $sort: { updatedAt: -1, _id: -1 } },
+      { $group: { _id: "$userId", id: { $first: "$_id" } } },
+    ]);
+    return rows.map((r) => r.id);
   }
 
   /** GET /admin/coach-verifications/:id */
