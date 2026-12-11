@@ -1,6 +1,7 @@
 require("dotenv").config();
 const jwt = require("jsonwebtoken");
 const { empty } = require("../util");
+const { blockForUserId } = require("../util/accountStatus");
 
 async function auth(req, res, next) {
   try {
@@ -41,6 +42,16 @@ async function auth(req, res, next) {
       id: decoded.id,
       userType: decoded.userType,
     };
+    // Suspended / deactivated accounts stop working straight away.
+    if (decoded.userType !== "admin") {
+      const block = await blockForUserId(decoded.id);
+      if (block) {
+        return res.status(403).json({
+          success: false,
+          data: { message: block.code, error: block.error, code: block.code },
+        });
+      }
+    }
     next();
   } catch (error) {
     console.log(error,'from auth middleware')

@@ -1,5 +1,7 @@
 const mongoose = require("mongoose");
 const BaseService = require("./base");
+const { forgetUser, MESSAGES } = require("../util/accountStatus");
+const sendEmail = require("../util/emailService");
 const UserModel = require("../models/user.model");
 const SubscriptionModel = require("../models/subscription.model");
 const OrderModel = require("../models/order.model");
@@ -286,15 +288,38 @@ class AdminService extends BaseService {
     try {
       const { id } = req.params;
       const { status } = req.body;
+      const reason = typeof req.body.reason === "string" ? req.body.reason.trim().slice(0, 500) : "";
       if (!["active", "inactive", "suspended"].includes(status)) {
         return BaseService.sendFailedResponse({ error: "status must be active, inactive or suspended" });
       }
+      // What each status does: util/accountStatus.js
       const user = await UserModel.findOneAndUpdate(
         { _id: id, userType: { $ne: "admin" } },
-        { status },
+        {
+          $set: {
+            status,
+            statusReason: reason || undefined,
+            statusChangedAt: new Date(),
+            statusChangedBy: req.user.id,
+          },
+        },
         { new: true }
       ).select(SAFE_USER_FIELDS);
       if (!user) return BaseService.sendFailedResponse({ error: "User not found" }, 404);
+      forgetUser(user._id); // takes effect on their next request
+
+      const copy = {
+        active: ["Your MutaFit account is active again", "Your account has been reactivated. Welcome back!"],
+        inactive: ["Your MutaFit account has been deactivated", MESSAGES.inactive],
+        suspended: ["Your MutaFit account has been suspended", MESSAGES.suspended],
+      }[status];
+      if (user.email) {
+        sendEmail({
+          to: user.email,
+          subject: copy[0],
+          html: `<p>Hi ${user.firstName || ""},</p><p>${copy[1]}</p>${reason && status !== "active" ? `<p>Reason: ${reason}</p>` : ""}<p>— The MutaFit team</p>`,
+        }).catch(() => {});
+      }
       return BaseService.sendSuccessResponse({ message: `User is now ${status}`, data: user });
     } catch (error) {
       return BaseService.sendFailedResponse({ error: this.server_error_message });

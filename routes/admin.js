@@ -87,8 +87,30 @@ router.delete("/admins/:id", superAdminAuth, C.deleteAdmin);
  *     tags: [Admin]
  * /admin/users/{id}/status:
  *   put:
- *     summary: Set user status active|inactive|suspended (super admin)
+ *     summary: Set a user's account status (super admin)
+ *     description: >
+ *       active = normal (also set automatically when a user signs in).
+ *       inactive = deactivated: the user can't sign in or use the app until set active again.
+ *       suspended = blocked: can't sign in, and an open session is refused on the next request.
+ *       The user gets an email; the optional reason is included for inactive/suspended.
  *     tags: [Admin]
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [status]
+ *             properties:
+ *               status: { type: string, enum: [active, inactive, suspended] }
+ *               reason: { type: string, maxLength: 500 }
+ *     responses:
+ *       200: { description: Updated user }
+ *       400: { description: Invalid status }
+ *       404: { description: User not found }
  */
 router.get("/users", adminAuth, C.listUsers);
 router.get("/users/:id", adminAuth, C.getUserDetails);

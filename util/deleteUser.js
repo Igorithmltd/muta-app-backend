@@ -62,10 +62,10 @@ async function deleteUserCascade(userId) {
     SubscriptionModel.deleteMany({ user: userId }),
     CartModel.deleteMany({ user: userId }),
     // Orders are kept for bookkeeping but detached from personal data
-    // OrderModel.updateMany(
-    //   { userId },
-    //   { $set: { "shippingAddress.fullName": "Deleted user", "shippingAddress.phoneNumber": "", "shippingAddress.address": "" } }
-    // ),
+    OrderModel.updateMany(
+      { userId },
+      { $set: { "shippingAddress.fullName": "Deleted user", "shippingAddress.phoneNumber": "", "shippingAddress.address": "" } }
+    ),
     // Remove the user from coaches' client lists and from the forum
     SubscriptionModel.updateMany({}, { $pull: { coaches: { coach: user._id } } }),
     ChatRoomModel.updateMany({ type: "group" }, { $pull: { participants: user._id } }),

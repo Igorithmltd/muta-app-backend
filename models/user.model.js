@@ -113,11 +113,17 @@ const UserSchema = new mongoose.Schema(
       // default: "local",
       enum: ["local", "google", "apple", "both"],
     },
+    // See util/accountStatus.js for what each status does.
     status: {
       type: String,
       default: "inactive",
       enum: ["active", "inactive", "suspended"],
     },
+    statusReason: { type: String },
+    statusChangedAt: { type: Date },
+    // Set when an admin changes the status (distinguishes "deactivated by an
+    // admin" from "never signed in").
+    statusChangedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     // subscriptionPlan: {
     //   type: mongoose.Schema.Types.ObjectId, ref: 'Plan'
     // },

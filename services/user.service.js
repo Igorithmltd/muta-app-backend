@@ -2,6 +2,7 @@ const { OAuth2Client } = require("google-auth-library");
 const sendEmail = require("../util/emailService");
 const BaseService = require("./base");
 const { activeAccessFilter } = require("../util/subscriptionAccess");
+const { accountBlock, markSignedIn, blockForUserId } = require("../util/accountStatus");
 const UserModel = require("../models/user.model");
 const { empty } = require("../util");
 const jwt = require("jsonwebtoken");
@@ -71,17 +72,6 @@ class UserService extends BaseService {
       }
 
       // Find user by email OR phone
-      let userPhoneNumberExists = await UserModel.findOne({phoneNumber: post.phoneNumber || "" }).session(session);
-
-      if (userPhoneNumberExists) {
-        await session.abortTransaction();
-        session.endSession();
-
-        return BaseService.sendFailedResponse({
-          error: "User with this phone number already exists.",
-        });
-      }
-
       let user = await UserModel.findOne({
         $or: [{ email: post.email }, { phoneNumber: post.phoneNumber || "" }],
       }).session(session);
@@ -267,6 +257,9 @@ class UserService extends BaseService {
       });
 
       if (userWithSub) {
+        const block = accountBlock(userWithSub);
+        if (block) return BaseService.sendFailedResponse({ error: block.error, code: block.code }, 403);
+        await markSignedIn(userWithSub);
         const accessToken = await userWithSub.generateAccessToken(
           process.env.ACCESS_TOKEN_SECRET || ""
         );
@@ -481,6 +474,9 @@ class UserService extends BaseService {
       });
 
       if (userWithAppleId) {
+        const block = accountBlock(userWithAppleId);
+        if (block) return BaseService.sendFailedResponse({ error: block.error, code: block.code }, 403);
+        await markSignedIn(userWithAppleId);
         // If the user already exists, generate JWT tokens
         const accessToken = await userWithAppleId.generateAccessToken(
           process.env.ACCESS_TOKEN_SECRET || ""
@@ -674,6 +670,10 @@ class UserService extends BaseService {
       user.otpExpiresAt = null;
 
       await user.save();
+
+      const block = accountBlock(user);
+      if (block) return BaseService.sendFailedResponse({ error: block.error, code: block.code }, 403);
+      await markSignedIn(user);
 
       const accessToken = await user.generateAccessToken(
         process.env.ACCESS_TOKEN_SECRET
@@ -956,6 +956,9 @@ class UserService extends BaseService {
   }
 
   static async issueLoginTokens(user) {
+    const block = accountBlock(user);
+    if (block) return BaseService.sendFailedResponse({ error: block.error, code: block.code }, 403);
+    await markSignedIn(user);
     const accessToken = await user.generateAccessToken(process.env.ACCESS_TOKEN_SECRET || "");
     const refreshToken = await user.generateRefreshToken(process.env.REFRESH_TOKEN_SECRET || "");
     const safeUser = user.toObject();
@@ -1613,6 +1616,13 @@ class UserService extends BaseService {
         return BaseService.sendFailedResponse({
           error: "Invalid or expired refresh token",
         });
+      }
+
+      if (decoded.userType !== "admin") {
+        const block = await blockForUserId(decoded.id);
+        if (block) {
+          return BaseService.sendFailedResponse({ error: block.error, code: block.code }, 403);
+        }
       }
 
       const newAccessToken = signAccessToken({
