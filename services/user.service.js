@@ -71,6 +71,17 @@ class UserService extends BaseService {
       }
 
       // Find user by email OR phone
+      let userPhoneNumberExists = await UserModel.findOne({phoneNumber: post.phoneNumber || "" }).session(session);
+
+      if (userPhoneNumberExists) {
+        await session.abortTransaction();
+        session.endSession();
+
+        return BaseService.sendFailedResponse({
+          error: "User with this phone number already exists.",
+        });
+      }
+
       let user = await UserModel.findOne({
         $or: [{ email: post.email }, { phoneNumber: post.phoneNumber || "" }],
       }).session(session);
