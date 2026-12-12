@@ -115,9 +115,11 @@ class OrderService extends BaseService {
       const paymentData = await this.axiosInstance.post("/transaction/initialize", {
         email: user.email,
         amount: amountInKobo,
+        channels: ["card"],
         metadata: {
           type: "order",
           orderId: order._id,
+          cancel_action: "https://muta.fit"
         },
       });
 
