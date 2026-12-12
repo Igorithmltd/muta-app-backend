@@ -247,7 +247,7 @@ class PaystackService extends BaseService {
         ...(isGift && {
           gift: { recipientEmail, recipientName, phoneNumber, giftMessage },
         }),
-        cancel_action: "https://muta.fit"
+        cancel_action: "https://muta.fit/cancel"
       };
 
       // Gift fully covered by coupon balance: no card payment needed

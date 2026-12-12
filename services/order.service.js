@@ -119,7 +119,7 @@ class OrderService extends BaseService {
         metadata: {
           type: "order",
           orderId: order._id,
-          cancel_action: "https://muta.fit"
+          cancel_action: "https://muta.fit/cancel"
         },
       });
 
