@@ -116,7 +116,7 @@ const UserSchema = new mongoose.Schema(
     // See util/accountStatus.js for what each status does.
     status: {
       type: String,
-      default: "active",
+      default: "inactive",
       enum: ["active", "inactive", "suspended"],
     },
     statusReason: { type: String },
@@ -149,6 +149,8 @@ const UserSchema = new mongoose.Schema(
     lastDailyStreakDate: { type: Date },
     weeklyStreak: { type: Number, default: 0 },
     lastWeeklyStreakWeek: { type: Number },
+    // when the weekly challenge was last completed (weekly streak)
+    lastWeeklyStreakDate: { type: Date },
     location: { type: String, trim: true },
     reminders: {
       type: [ReminderSchema],

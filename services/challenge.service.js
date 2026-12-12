@@ -3,26 +3,35 @@ const ChallengeActionModel = require("../models/challengeAction.model");
 const NotificationModel = require("../models/notification.model");
 const UserModel = require("../models/user.model");
 const { empty } = require("../util");
-const { getCurrentWeekNumber } = require("../util/helper");
 const validateData = require("../util/validate");
 const BaseService = require("./base");
 const { sendPushNotification } = require("./firebase.service");
 
 const { dayKey, effectiveDailyStreak, applyDailyCompletion } = require("../util/streak");
 
+const {
+  challengeRange,
+  weekKey,
+  currentWeek,
+  today: todayRange,
+  effectiveWeeklyStreak,
+  applyWeeklyCompletion,
+} = require("../util/challengeDates");
+
 /**
- * Daily challenges can run for several days; the user's tasks start fresh
- * each day. Returns true when the action was reset.
+ * A challenge can run for several days (daily) or weeks (weekly); the user's
+ * tasks start fresh each day / each week. Returns true when the action was reset.
  */
 function refreshDailyAction(challengeAction, challenge) {
-  if (!challengeAction || challenge?.type !== "daily") return false;
-  const today = dayKey();
-  if (challengeAction.day === today) return false;
-  if (!challengeAction.day && dayKey(challengeAction.createdAt || new Date()) === today) {
-    challengeAction.day = today;
+  if (!challengeAction || !["daily", "weekly"].includes(challenge?.type)) return false;
+  const period = challenge.type === "weekly" ? weekKey() : dayKey();
+  const keyOf = (d) => (challenge.type === "weekly" ? weekKey(d) : dayKey(d));
+  if (challengeAction.day === period) return false;
+  if (!challengeAction.day && keyOf(challengeAction.createdAt || new Date()) === period) {
+    challengeAction.day = period;
     return true;
   }
-  challengeAction.day = today;
+  challengeAction.day = period;
   challengeAction.status = "in-progress";
   challengeAction.tasks = (challenge.tasks || []).map((t) => ({
     _id: t._id,
@@ -44,13 +53,10 @@ class ChallengeService extends BaseService {
         duration: "integer|required",
         type: "string|required|in:daily,weekly",
         difficulty: "string|required|in:beginner,intermediate,advanced",
-        startDate: "date|required",
+        startDate: "required",
         tasks: "array|required",
         "tasks.*.buttonLabel": "string|required",
         "tasks.*.title": "string|required",
-        image: "object|required",
-        "image.imageUrl": "string|required",
-        "image.publicId": "string|required",
       };
 
       const validateMessage = {
@@ -75,38 +81,24 @@ class ChallengeService extends BaseService {
         });
       }
 
-      const startDate = new Date(post.startDate);
-      let endDate = new Date(startDate);
-
-      if (post.type === "weekly") {
-        endDate.setDate(startDate.getDate() + 6);
-      } else {
-        endDate = startDate;
-      }
+      // Whole calendar days in Africa/Lagos; endDate optional
+      const range = challengeRange(post.type, post.startDate, post.endDate);
+      if (range.error) return BaseService.sendFailedResponse({ error: range.error });
 
       const newChallenge = {
         title: post.title,
         goal: post.goal,
         duration: post.duration,
+        ...(post.durationUnit && { durationUnit: post.durationUnit }),
         type: post.type,
         difficulty: post.difficulty,
         tasks: post.tasks,
-        image: {
-          imageUrl: post.image.imageUrl,
-          publicId: post.image.publicId,
-        },
-        startDate,
-        endDate,
+        ...(post.image?.imageUrl && {
+          image: { imageUrl: post.image.imageUrl, publicId: post.image.publicId || "" },
+        }),
+        startDate: range.startDate,
+        endDate: range.endDate,
       };
-
-      if (post.type == "weekly" && post.end_date) {
-        const today = new Date();
-        const daysToAdd = 6;
-
-        const endDate = new Date(today);
-        endDate.setDate(today.getDate() + daysToAdd);
-        newChallenge.endDate = endDate;
-      }
 
       const challenge = new ChallengeModel(newChallenge);
       const savedChallenge = await challenge.save();
@@ -134,10 +126,11 @@ class ChallengeService extends BaseService {
 
       return BaseService.sendSuccessResponse({
         message: "Challenge created successfully",
+        challenge: savedChallenge,
       });
     } catch (error) {
       console.log(error, "the error");
-      return BaseService.sendFailedResponse("Internal server error");
+      return BaseService.sendFailedResponse({ error: "Internal server error" });
     }
   }
   async getChallenges(req) {
@@ -183,19 +176,40 @@ class ChallengeService extends BaseService {
         });
       }
 
-      const challengeExists = await ChallengeModel.findOne({
-        title: req.body.title,
-        _id: { $ne: challengeId }, // Exclude the current challenge
-      });
+      const challengeExists = post.title
+        ? await ChallengeModel.findOne({
+            title: post.title,
+            _id: { $ne: challengeId }, // Exclude the current challenge
+          })
+        : null;
       if (challengeExists) {
         return BaseService.sendFailedResponse({
           error: "Challenge with this title already exists",
         });
       }
 
+      const update = {};
+      for (const k of ["title", "goal", "duration", "durationUnit", "difficulty", "tasks"]) {
+        if (post[k] !== undefined) update[k] = post[k];
+      }
+      if (post.image?.imageUrl) {
+        update.image = { imageUrl: post.image.imageUrl, publicId: post.image.publicId || "" };
+      }
+      // Dates: only change them when sent (same whole-day rules as create)
+      if (post.startDate || post.endDate) {
+        const range = challengeRange(
+          challenge.type,
+          post.startDate || challenge.startDate,
+          post.endDate || (post.startDate ? undefined : challenge.endDate)
+        );
+        if (range.error) return BaseService.sendFailedResponse({ error: range.error });
+        update.startDate = range.startDate;
+        update.endDate = range.endDate;
+      }
+
       const updatedChallenge = await ChallengeModel.findByIdAndUpdate(
         challengeId,
-        post,
+        { $set: update },
         // {
         //   $set: {
         //     title: req.body.title || challenge.title,
@@ -220,6 +234,7 @@ class ChallengeService extends BaseService {
       }
       return BaseService.sendSuccessResponse({
         message: "Challenge updated successfully",
+        challenge: updatedChallenge,
       });
     } catch (error) {
       console.log(error, "the error");
@@ -289,7 +304,7 @@ class ChallengeService extends BaseService {
       userId,
       challengeId: post.challengeId,
       tasks: challenge.tasks,
-      ...(challenge.type === "daily" && { day: dayKey() }),
+      day: challenge.type === "weekly" ? weekKey() : dayKey(),
     });
 
     (await newUserChallenge.save()).populate("challengeId");
@@ -382,7 +397,6 @@ class ChallengeService extends BaseService {
       return BaseService.sendFailedResponse({ error: "User not found" });
     }
 
-    const challengeStart = new Date(challenge.startDate);
 
     // Daily streak: counted once per day when ALL of today's tasks are done.
     // (Completing one task used to reset the streak to 0.)
@@ -390,27 +404,11 @@ class ChallengeService extends BaseService {
       applyDailyCompletion(user);
     }
 
-    if (challenge.type === "weekly") {
-      const challengeWeek = getWeekNumber(challengeStart);
-
-      const dailyChallengesThisWeek = await this.getUserDailyChallengesForWeek(
-        userId,
-        challengeWeek
-      );
-
-      const missedDayExists = dailyChallengesThisWeek.some((dc) =>
-        dc.tasks.some((task) => task.status !== "completed")
-      );
-
-      if (missedDayExists) {
-        user.weeklyStreak = 0;
-        user.lastWeeklyStreakWeek = null;
-      } else {
-        if (user.lastWeeklyStreakWeek !== challengeWeek) {
-          user.weeklyStreak = (user.weeklyStreak || 0) + 1;
-          user.lastWeeklyStreakWeek = challengeWeek;
-        }
-      }
+    // Weekly streak: consecutive weeks in which the weekly challenge was
+    // finished. (It used to go up after one task, and used the challenge's
+    // start week instead of the current week.)
+    if (challenge.type === "weekly" && allTasksCompleted) {
+      applyWeeklyCompletion(user);
     }
 
     await user.save();
@@ -419,7 +417,7 @@ class ChallengeService extends BaseService {
       message: "Task marked as completed",
       challengeCompleted: allTasksCompleted,
       dailyStreak: effectiveDailyStreak(user),
-      weeklyStreak: user.weeklyStreak || 0,
+      weeklyStreak: effectiveWeeklyStreak(user),
     });
   }
   async getChallengeAction(req) {
@@ -455,7 +453,7 @@ class ChallengeService extends BaseService {
       const responseData = {
         challengeAction,
         dailyStreak: effectiveDailyStreak(user),
-        weeklyStreak: user.weeklyStreak || 0,
+        weeklyStreak: effectiveWeeklyStreak(user),
       };
 
       return BaseService.sendSuccessResponse({ message: responseData });
@@ -467,8 +465,8 @@ class ChallengeService extends BaseService {
   async getDailyChallenge(req) {
     try {
       const userId = req.user.id;
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
+      const now = new Date();
+      const day = todayRange(now);
 
       const user = await UserModel.findById(userId);
 
@@ -478,23 +476,21 @@ class ChallengeService extends BaseService {
         });
       }
 
+      // Running today (Africa/Lagos). The second condition keeps challenges
+      // saved the old way (end = start instant) visible for their whole day.
       const dailyChallenge = await ChallengeModel.findOne({
         type: "daily",
-        startDate: { $lte: today },
-        endDate: { $gte: today },
-      }).sort({ _id: -1 });
-
-      // if (!dailyChallenge) {
-      //   return BaseService.sendFailedResponse({
-      //     error: "Challenge not found",
-      //   });
-      // }
+        $or: [
+          { startDate: { $lte: now }, endDate: { $gte: now } },
+          { startDate: { $gte: day.start, $lte: day.end } },
+        ],
+      }).sort({ startDate: -1, _id: -1 });
 
       return BaseService.sendSuccessResponse({
         message: {
           dailyChallenge: dailyChallenge || {},
           dailyStreak: effectiveDailyStreak(user),
-          weeklyStreak: user.weeklyStreak || 0,
+          weeklyStreak: effectiveWeeklyStreak(user),
         },
       });
     } catch (error) {
@@ -505,15 +501,8 @@ class ChallengeService extends BaseService {
   async getWeeklyChallenge(req) {
     try {
       const userId = req.user.id;
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-
-      const startOfWeek = new Date(today);
-      const day = startOfWeek.getDay() || 7;
-      startOfWeek.setDate(startOfWeek.getDate() - day + 1);
-
-      const endOfWeek = new Date(startOfWeek);
-      endOfWeek.setDate(startOfWeek.getDate() + 6);
+      const now = new Date();
+      const week = currentWeek(now); // Monday–Sunday, Africa/Lagos
 
       const user = await UserModel.findById(userId);
 
@@ -523,23 +512,24 @@ class ChallengeService extends BaseService {
         });
       }
 
-      const weeklyChallenge = await ChallengeModel.findOne({
-        type: "weekly",
-        startDate: { $lte: endOfWeek },
-        endDate: { $gte: startOfWeek },
-      }).sort({ _id: -1 });
-
-      // if (!weeklyChallenge) {
-      //   return BaseService.sendFailedResponse({
-      //     error: "Challenge not found",
-      //   });
-      // }
+      // Prefer one running right now; otherwise any that overlaps this week.
+      const weeklyChallenge =
+        (await ChallengeModel.findOne({
+          type: "weekly",
+          startDate: { $lte: now },
+          endDate: { $gte: now },
+        }).sort({ startDate: -1, _id: -1 })) ||
+        (await ChallengeModel.findOne({
+          type: "weekly",
+          startDate: { $lte: week.end },
+          endDate: { $gte: week.start },
+        }).sort({ startDate: -1, _id: -1 }));
 
       return BaseService.sendSuccessResponse({
         message: {
           weeklyChallenge: weeklyChallenge || {},
           dailyStreak: effectiveDailyStreak(user),
-          weeklyStreak: user.weeklyStreak || 0,
+          weeklyStreak: effectiveWeeklyStreak(user),
         },
       });
     } catch (error) {
@@ -602,23 +592,6 @@ class ChallengeService extends BaseService {
         error: this.server_error_message,
       });
     }
-  }
-  async getUserDailyChallengesForWeek(userId, weekNumber) {
-    const dailyChallengeActions = await ChallengeActionModel.find({
-      userId,
-    }).populate("challengeId");
-
-    return dailyChallengeActions.filter((ca) => {
-      if (!ca.challengeId) return false;
-      if (ca.challengeId.type !== "daily") return false;
-
-      const startWeek = getCurrentWeekNumber(ca.challengeId.startDate);
-      const endWeek = getCurrentWeekNumber(
-        ca.challengeId.endDate || ca.challengeId.startDate
-      );
-
-      return weekNumber >= startWeek && weekNumber <= endWeek;
-    });
   }
 }
 

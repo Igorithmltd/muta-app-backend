@@ -21,6 +21,10 @@ const router = require("express").Router();
  * /challenge/create-challenge:
  *   post:
  *     summary: Create a new challenge
+ *     description: >
+ *       The app shows a daily challenge on every day from startDate to endDate (whole days,
+ *       Africa/Lagos), and a weekly challenge during the weeks it covers. Users' tasks start
+ *       fresh each day (daily) or each week (weekly).
  *     tags:
  *       - Challenges
  *     requestBody:
@@ -37,7 +41,22 @@ const router = require("express").Router();
  *               - type
  *               - difficulty
  *               - tasks
+ *               - startDate
  *             properties:
+ *               startDate:
+ *                 type: string
+ *                 example: "2026-12-12"
+ *                 description: "First day (Africa/Lagos), as YYYY-MM-DD. Any time of day is ignored."
+ *               endDate:
+ *                 type: string
+ *                 example: "2026-12-12"
+ *                 description: "Optional last day. Default is the same day (daily) or 6 days after startDate (weekly)."
+ *               image:
+ *                 type: object
+ *                 description: Optional
+ *                 properties:
+ *                   imageUrl: { type: string }
+ *                   publicId: { type: string }
  *               title:
  *                 type: string
  *                 example: "New challenge"

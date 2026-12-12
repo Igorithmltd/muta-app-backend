@@ -18,6 +18,12 @@ const ChallengeSchema = new mongoose.Schema(
         status: { type: String, required: true, enum: ["completed", "in-progress"], default: "in-progress" },
       }
     ],
+    // Optional picture for the challenge (was sent by the API but never kept)
+    image: {
+      imageUrl: { type: String },
+      publicId: { type: String },
+    },
+    // First day 00:00 → last day 23:59:59.999, Africa/Lagos (util/challengeDates.js)
     startDate: { type: Date, required: true },
     endDate: { type: Date, required: true },
   },
