@@ -116,7 +116,7 @@ const UserSchema = new mongoose.Schema(
     // See util/accountStatus.js for what each status does.
     status: {
       type: String,
-      default: "inactive",
+      default: "active",
       enum: ["active", "inactive", "suspended"],
     },
     statusReason: { type: String },

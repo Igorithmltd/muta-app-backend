@@ -9,6 +9,11 @@ const moment = require("moment");
 const CoachRecommendModel = require("../models/coach-recommend");
 const UserModel = require("../models/user.model");
 
+/** Older double-taps on "Start" could create two records for one plan. */
+async function removeDuplicateDietActions(userId, dietId, keepId) {
+  await DietActionModel.deleteMany({ userId, dietId, _id: { $ne: keepId } });
+}
+
 class DietServicee extends BaseService {
   async createDiet(req) {
     try {
@@ -278,11 +283,15 @@ class DietServicee extends BaseService {
       const alreadyJoined = await DietActionModel.findOne({
         userId,
         dietId: post.dietId,
-      }).populate({ path: 'dietId', populate: { path: 'category' } });
+      })
+        .sort({ updatedAt: -1 })
+        .populate({ path: 'dietId', populate: { path: 'category' } });
 
       if (alreadyJoined && alreadyJoined.status === "in-progress") {
+        // return the plan too: the app reads data.diet and failed without it
         return BaseService.sendSuccessResponse({
           message: "You have already joined this diet plan",
+          diet: alreadyJoined,
         });
       }
 
@@ -316,6 +325,7 @@ class DietServicee extends BaseService {
         alreadyJoined.status = "in-progress";
         alreadyJoined.progress = 0;
         await alreadyJoined.save();
+        await removeDuplicateDietActions(userId, post.dietId, alreadyJoined._id);
         return BaseService.sendSuccessResponse({
           message: "Diet re-joined successfully",
           diet: alreadyJoined,
@@ -330,6 +340,7 @@ class DietServicee extends BaseService {
         });
   
         await newUserDiet.save();
+        await removeDuplicateDietActions(userId, post.dietId, newUserDiet._id);
         await newUserDiet.populate({
           path: "dietId",
           populate: {
@@ -377,11 +388,18 @@ class DietServicee extends BaseService {
       const dietAction = await DietActionModel.findOne({
         userId,
         dietId: post.dietId,
-      }).populate("dietId");
+      })
+        .sort({ updatedAt: -1 })
+        .populate("dietId");
 
       if (!dietAction) {
         return BaseService.sendFailedResponse({
           error: "You have not joined this diet",
+        });
+      }
+      if (dietAction.status === "not-started") {
+        return BaseService.sendFailedResponse({
+          error: "Start this diet plan before marking meals",
         });
       }
 
@@ -502,11 +520,13 @@ class DietServicee extends BaseService {
       const dietAction = await DietActionModel.findOne({
         dietId: dietId,
         userId: userId,
-      }).populate("dietId");
+      })
+        .sort({ updatedAt: -1 })
+        .populate("dietId");
       if (!dietAction) {
+        // Keep HTTP 400: the app treats 400 here as "not started".
         return BaseService.sendFailedResponse({
           error: "Diet action not found",
-          statusCode: 404,
         });
       }
 
@@ -516,62 +536,58 @@ class DietServicee extends BaseService {
       return BaseService.sendFailedResponse(this.server_error_message);
     }
   }
+  /**
+   * PUT /diet/reset-diet-action  { dietId }
+   *
+   * Stops the plan and clears the user's progress, so the plan is exactly as
+   * if they had never started it.
+   *
+   * Before, the record was kept with status "not-started" but its old start
+   * and end dates, old day dates and (if the user had double-tapped Start) a
+   * second in-progress copy. So the plan still appeared under active diets
+   * with its progress, meals could still be marked, completed-plans counted it
+   * once its old end date passed, and the nightly job could flip it to
+   * "completed" — i.e. it "went back to the previous progress".
+   * Starting again (join-diet) creates a fresh plan from today.
+   */
   async resetDietAction(req) {
     try {
       const userId = req.user.id;
       const { dietId } = req.body;
-  
-      // Validate input
-      const validateRule = {
-        dietId: "string|required",
-      };
-  
-      const validateMessage = {
-        required: ":attribute is required",
-      };
-  
-      const validateResult = validateData({ dietId }, validateRule, validateMessage);
-  
+
+      const validateResult = validateData(
+        { dietId },
+        { dietId: "string|required" },
+        { required: ":attribute is required" }
+      );
       if (!validateResult.success) {
         return BaseService.sendFailedResponse({ error: validateResult.data });
       }
-  
-      // Fetch the diet action
-      const dietAction = await DietActionModel.findOne({ userId, dietId });
-  
-      if (!dietAction) {
+      if (!mongoose.isValidObjectId(dietId)) {
+        return BaseService.sendFailedResponse({ error: "Provide a valid dietId" });
+      }
+
+      // All copies, not just the first one found.
+      const { deletedCount } = await DietActionModel.deleteMany({ userId, dietId });
+
+      if (!deletedCount) {
         return BaseService.sendFailedResponse({
           error: "You have not joined this diet",
         });
       }
-  
-      // Reset progress, status, and all daily meal statuses
-      dietAction.progress = 0;
-      dietAction.status = "not-started";
-  
-      dietAction.dailyMealBreakdown = dietAction.dailyMealBreakdown.map((day) => {
-        const updatedMeals = day.meals.map((meal) => ({
-          ...meal.toObject(),
-          status: "not-started",
-        }));
-  
-        return {
-          ...day.toObject(),
-          meals: updatedMeals,
-        };
-      });
-  
-      await dietAction.save();
-  
+
       return BaseService.sendSuccessResponse({
         message: "Diet progress reset successfully",
+        status: "not-started",
+        progress: 0,
       });
     } catch (error) {
+      console.error("resetDietAction error:", error);
       return BaseService.sendFailedResponse({
         error: this.server_error_message,
       });
     }
-  }  
+  }
   async recommendedDiets(req) {
     try {
       const recommendedDiets = await DietModel.find({
@@ -948,13 +964,13 @@ class DietServicee extends BaseService {
         (r) => r.userId.toString() === userId.toString()
       );
       if (existing) {
-        return BaseService.sendFailedResponse({
-          error: "You have already rated this plan",
-        });
+        // The app sends a rating with "stop plan". A second stop used to fail
+        // here ("already rated"), which made the app undo the stop on screen.
+        existing.rating = rating;
+        if (review !== undefined) existing.review = review;
+      } else {
+        diet.ratings.push({ userId, rating, review });
       }
-
-      // Add rating
-      diet.ratings.push({ userId, rating, review });
 
       // Recalculate average
       const totalRatings = diet.ratings.length;

@@ -878,7 +878,12 @@ router.delete(ROUTE_DELETE_DIET + "/:id", [adminAuth], (req, res) => {
  * @swagger
  * /diet/reset-diet-action:
  *   put:
- *     summary: Reset a user's diet progress
+ *     summary: Stop a diet plan and clear the user's progress
+ *     description: >
+ *       Removes the user's record for this plan (every copy), so it is exactly as if they never
+ *       started it: it leaves active diets, meals can't be marked, and GET /diet/get-diet-action/{id}
+ *       answers 400 "not found" (the app shows the plan as not started). Starting again with
+ *       join-diet creates a fresh plan from today.
  *     tags:
  *       - Diets
  *     security:
@@ -923,18 +928,7 @@ router.delete(ROUTE_DELETE_DIET + "/:id", [adminAuth], (req, res) => {
  *                   type: string
  *                   example: dietId is required
  *       404:
- *         description: Diet action not found
- *         content:
- *           application/json:
- *             schema:
- *               type: object
- *               properties:
- *                 success:
- *                   type: boolean
- *                   example: false
- *                 error:
- *                   type: string
- *                   example: You have not joined this diet
+ *         description: Not returned — "You have not joined this diet" comes back as 400
  *       500:
  *         description: Internal server error
  */

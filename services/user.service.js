@@ -866,6 +866,12 @@ class UserService extends BaseService {
         await userExists.save();
       }
 
+      if(userExists.status === "inactive") {
+        return BaseService.sendFailedResponse({
+          error: "This account is inactive. Please contact support.",
+        }, 403);
+      }
+
       // Never send the password hash back
       return UserService.issueLoginTokens(userExists);
     } catch (error) {
